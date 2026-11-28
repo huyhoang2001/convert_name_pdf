@@ -5,12 +5,14 @@ import { compactReferenceNumbers, compactSortedReferenceNumbers, distributeRows,
 import { randomCopiesDetails } from './copiesRandom';
 import { useUndoHistory } from './undoHistory';
 import { amountInWords } from './copiesWords';
-import SheetPager from './SheetPager';
 import { blankCopiesRow as blankRow, copiesSuggestions, decrementCopiesCount, isCopiesSaveShortcut } from './copiesForm';
 import RegisterFolderDropTarget from './RegisterFolderDropTarget';
+import RegisterNotifications from './RegisterNotifications';
 import { adjacentTabId, isSheetNavigationShortcut } from './word/tabNavigation';
 import { classifyChatError } from './chatbotSession';
 import { markWorkspaceUnsaved } from './unsavedWork';
+import { formatRegisterDate, parseRegisterDate } from './registerDate.mjs';
+import { useTenRowTableViewport } from './useTenRowTableViewport';
 
 export type CopiesRow = { id: string; refNo: string; customer: string; description: string; quantity: string; unitPrice: string; totalAmount?: string; manualTotal?: boolean; manualRefNo?: boolean; [key: string]: string | boolean | undefined };
 export type CopiesSheet = { id: string; name: string; title: string; address: string; date: string; rows: CopiesRow[] };
@@ -24,6 +26,12 @@ type CopiesApi = {
   clearCopiesCache: () => Promise<boolean>;
 };
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+function CopiesListDate({ value, onChange, language }: { value: string; onChange: (value: string) => void; language: 'EN' | 'VI' }) {
+  const [text, setText] = useState(formatRegisterDate(value));
+  const pickerRef = useRef<HTMLInputElement>(null);
+  useEffect(() => { setText(formatRegisterDate(value)); }, [value]);
+  return <span className="copies-list-date-input"><input type="text" inputMode="numeric" placeholder="dd/mm/yyyy" pattern="[0-9]{2}/[0-9]{2}/[0-9]{4}" value={text} onChange={event => { const next = event.target.value; setText(next); const parsed = parseRegisterDate(next); event.target.setCustomValidity(next && !parsed ? 'Enter a valid date as dd/mm/yyyy.' : ''); if (parsed) onChange(parsed); else if (!next) onChange(''); }} /><button type="button" aria-label={language === 'VI' ? 'Chọn ngày' : 'Choose date'} title={language === 'VI' ? 'Chọn ngày' : 'Choose date'} onClick={() => { try { pickerRef.current?.showPicker(); } catch { pickerRef.current?.click(); } }}><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M7.5 3.5v3M16.5 3.5v3M4 9h16M7.5 12.5h2m2.5 0h2m2.5 0h.1m-9.1 3h2m2.5 0h2"/></svg></button><input ref={pickerRef} className="copies-list-date-native" type="date" value={value} tabIndex={-1} aria-hidden="true" onChange={event => { const next = event.target.value; setText(formatRegisterDate(next)); onChange(next); }} /></span>;
+}
 const blankSheet = (name = 'Copies'): CopiesSheet => ({ id: crypto.randomUUID(), name, title: 'BẢNG KÊ CHỨNG THỰC BẢN SAO TỪ BẢN CHÍNH - KHÁCH LẺ', address: 'Số 105, Đường Hưng Đạo Vương, Kp. Nam Hà, Phường Trấn Biên, Tp. Đồng Nai', date: today(), rows: [] });
 const amount = (value: string | number) => { const number = Number(String(value).replaceAll(',', '')); return Number.isSafeInteger(number) ? number.toLocaleString('en-US') : String(value || ''); };
 const rowTotal = (row: CopiesRow) => row.manualTotal ? Number(row.totalAmount || 0) : Math.ceil(Number(row.quantity || 0) * Number(row.unitPrice || 0) / 2) * 10000;
@@ -39,6 +47,7 @@ function CopiesPage({ api, t, labels = {}, isVisible, language }: { api: CopiesA
   const undo = useUndoHistory<{ sheets: CopiesSheet[]; activeId: string }>();
   const [activeId, setActiveId] = useState(sheets[0]?.id ?? '');
   const [form, setForm] = useState<CopiesRow>(blankRow());
+  const [newEntryId, setNewEntryId] = useState('');
   const [autocomplete, setAutocomplete] = useState<{ field: 'customer' | 'description'; sheetId: string; index: number } | null>(null);
   const [refAudit, setRefAudit] = useState<ReturnType<typeof inspectSheetReferenceNumbers> | null>(null);
   const [sheetDialog, setSheetDialog] = useState<{ action: 'add' | 'rename'; name: string } | null>(null);
@@ -61,10 +70,11 @@ function CopiesPage({ api, t, labels = {}, isVisible, language }: { api: CopiesA
   const label = (key: string, fallback: string) => labels[key]?.trim() || t(fallback);
   const customFields = [...new Set(Object.keys(labels).map(key => key.match(/^custom:([a-f0-9-]{36}):label$/)?.[1]).filter((id): id is string => Boolean(id)))];
   const visibleRows = useMemo(() => rows.map((row, index) => ({ row, index })).filter(({ row }) => Object.values(row).join(' ').toLocaleLowerCase().includes(query.toLocaleLowerCase())), [rows, query]);
-  const tableWrapRef = useRef<HTMLDivElement>(null);
+  const { ref: tableWrapRef, maxHeight: tableMaxHeight } = useTenRowTableViewport(visibleRows.length, visibleRows);
   const sheetTablistRef = useRef<HTMLDivElement>(null);
   const saveButtonRef = useRef<HTMLButtonElement>(null);
-  const rowVirtualizer = useVirtualizer({ count: visibleRows.length, getScrollElement: () => tableWrapRef.current, estimateSize: () => 58, overscan: 8, getItemKey: index => visibleRows[index].row.id, enabled: isVisible });
+  const actionsMenuRef = useRef<HTMLDetailsElement>(null);
+  const rowVirtualizer = useVirtualizer({ count: visibleRows.length, getScrollElement: () => tableWrapRef.current, estimateSize: () => 82, overscan: 10, getItemKey: index => visibleRows[index].row.id, enabled: isVisible });
   const virtualRows = rowVirtualizer.getVirtualItems();
   const topPadding = virtualRows[0]?.start ?? 0;
   const bottomPadding = Math.max(0, rowVirtualizer.getTotalSize() - (virtualRows.at(-1)?.end ?? 0));
@@ -110,6 +120,7 @@ function CopiesPage({ api, t, labels = {}, isVisible, language }: { api: CopiesA
   const save = async () => { if (!sheets.length) return; try { if (file) { await api.saveCopiesWorkbook({ file, sheets, sourceMap }); setSourceMap(Object.fromEntries(sheets.map(sheet => [sheet.id, sheet.name]))); } else { const created = await api.newCopiesWorkbook(sheets); if (!created) return; undo.clear(); setFile(created.file); setSourceMap(created.sourceMap); } setDirty(false); setMessage(t('copiesSaved')); setError(''); } catch (reason) { readError(reason); } };
   useEffect(() => { if (!isVisible) return; sheetTablistRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, [activeId, isVisible]);
   useEffect(() => { if (!isVisible) return; const onKeyDown = (event: KeyboardEvent) => { const target = event.target; const isEditing = target instanceof HTMLElement && (target.matches('input, textarea, select') || target.isContentEditable || target.closest('.translation-form') !== null); if (isSheetNavigationShortcut(event, isVisible, isEditing)) { const next = adjacentTabId(sheets.map(sheet => sheet.id), activeId, event.key === 'PageDown' ? 1 : -1); if (next) { event.preventDefault(); setActiveId(next); setForm(blankRow()); } return; } if (!isCopiesSaveShortcut(event)) return; event.preventDefault(); saveButtonRef.current?.click(); }; window.addEventListener('keydown', onKeyDown); return () => window.removeEventListener('keydown', onKeyDown); }, [isVisible, sheets, activeId]);
+  useEffect(() => { const close = (event: PointerEvent) => { if (!actionsMenuRef.current?.contains(event.target as Node) && actionsMenuRef.current) actionsMenuRef.current.open = false; }; const escape = (event: KeyboardEvent) => { if (event.key === 'Escape' && actionsMenuRef.current) actionsMenuRef.current.open = false; }; document.addEventListener('pointerdown', close); document.addEventListener('keydown', escape); return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', escape); }; }, []);
   const createFile = async () => { try { const created = await api.newCopiesWorkbook(sheets); if (!created) return; undo.clear(); setFile(created.file); setSourceMap(created.sourceMap); setDirty(false); setMessage(t('copiesSaved')); setError(''); } catch (reason) { readError(reason); } };
   const exportFile = async () => { try { const exported = await api.exportCopiesWorkbook(sheets); if (exported) { setMessage(`${t('copiesExported')} ${exported}`); setError(''); } } catch (reason) { readError(reason); } };
   const submit = (event: FormEvent) => {
@@ -120,8 +131,7 @@ function CopiesPage({ api, t, labels = {}, isVisible, language }: { api: CopiesA
     if (!/^\d+$/.test(form.quantity) || !Number.isSafeInteger(Number(form.quantity)) || !/^\d+$/.test(form.unitPrice) || !Number.isSafeInteger(Number(form.unitPrice)) || (form.manualTotal && (!/^\d+$/.test(form.totalAmount || '') || !Number.isSafeInteger(Number(form.totalAmount)))) || !Number.isSafeInteger(rowTotal(form)) || !/^\d+$/.test(refNo) || (!insertCustom && otherRows.some(item => item.refNo === refNo))) { window.dispatchEvent(new CustomEvent('b6h-chat-context', { detail: { selector: 'copies', validationCode: 'copiesNumbersInvalid' } })); setError(t('copiesNumbersInvalid')); return; }
     const row = { ...form, id: form.id || crypto.randomUUID(), refNo, totalAmount: String(rowTotal(form)) };
     if (form.id) updateRows(current => current.map(item => item.id === form.id ? row : item));
-    else if (insertCustom) insertCustomRow(row);
-    else updateRows(current => [...current, row]);
+    else { setNewEntryId(row.id); if (insertCustom) insertCustomRow(row); else updateRows(current => [...current, row]); }
     setForm(blankRow()); setError('');
   };
   const setDate = (date: string) => { if (!active) return; remember(); setSheets(current => current.map(sheet => sheet.id === active.id ? { ...sheet, date } : sheet)); markDirty(); };
@@ -129,14 +139,27 @@ function CopiesPage({ api, t, labels = {}, isVisible, language }: { api: CopiesA
     <section className="panel translation-panel signature-panel copies-panel">
       <div className="translation-sheetbar">
         <div ref={sheetTablistRef} role="tablist" aria-label={t('copies')}>{sheets.map(sheet => <button type="button" role="tab" aria-selected={sheet.id === activeId} className={sheet.id === activeId ? 'active' : ''} key={sheet.id} onClick={() => { setActiveId(sheet.id); setForm(blankRow()); }}>{sheet.name}</button>)}</div>
+        <RegisterNotifications message={error} onDismiss={() => setError('')} language={language} />
         <button className="page-button" type="button" onClick={addSheet}>{t('sheetAdd')}</button>
         <button className="page-button" type="button" disabled={!active} onClick={renameSheet}>{t('sheetRename')}</button>
         <button className="page-button" type="button" disabled={sheets.length < 2} onClick={deleteSheet}>{t('sheetDelete')}</button>
+        <details ref={actionsMenuRef} className="signature-actions-menu">
+          <summary aria-label={t('signatureActions')} title={t('signatureActions')}>&#8942;</summary>
+          <div className="signature-actions-popup">
+            <button type="button" onClick={() => { actionsMenuRef.current!.open = false; setForm(blankRow()); }}>{t('translationClear')}</button>
+            <button ref={saveButtonRef} type="button" disabled={!dirty || !active} onClick={() => { actionsMenuRef.current!.open = false; void save(); }}>{t('translationSave')}</button>
+            <button type="button" disabled={!sheets.length} onClick={() => { actionsMenuRef.current!.open = false; void exportFile(); }}>{t('translationExport')}</button>
+            <button type="button" onClick={() => { actionsMenuRef.current!.open = false; void importFile(); }}>{t('translationImport')}</button>
+            <button type="button" disabled={!sheets.length} onClick={() => { actionsMenuRef.current!.open = false; void createFile(); }}>{t('translationNewWorkbook')}</button>
+            <button type="button" onClick={() => { actionsMenuRef.current!.open = false; setForm(current => ({ ...current, ...randomCopiesDetails(customerNameDescriptionData) })); }}>{t('copiesRandomFill')}</button>
+            <button type="button" disabled={!sheets.length} onClick={() => { actionsMenuRef.current!.open = false; setRefAudit(inspectSheetReferenceNumbers(sheets)); }}>{t('copiesCheckRefNumbers')}</button>
+          </div>
+        </details>
       </div>
       {active ? <form className="translation-form" onSubmit={submit} onFocusCapture={event => { const fieldId = (event.target as HTMLElement).dataset.chatField; if (fieldId) window.dispatchEvent(new CustomEvent('b6h-chat-context', { detail: { selector: 'copies', fieldId } })); }} onInvalidCapture={event => { const fieldId = (event.target as HTMLElement).dataset.chatField; if (fieldId) window.dispatchEvent(new CustomEvent('b6h-chat-context', { detail: { selector: 'copies', fieldId, validationCode: 'browser-invalid' } })); }}>
         {form.id && <h2>{t('copiesEdit')}</h2>}
         <div className="copies-top-fields">
-          <label className="copies-list-date"><span>{label('field:listDate','copiesHeaderDate')}</span><input type="date" value={active.date} onChange={event => setDate(event.target.value)} /></label>
+          <label className="copies-list-date"><span>{label('field:listDate','copiesHeaderDate')}</span><CopiesListDate value={active.date} language={language} onChange={setDate} /></label>
           <label><span>{label('field:number','copiesNo')}</span><input value={form.id ? rows.findIndex(row => row.id === form.id) + 1 : rows.length + 1} readOnly /></label>
           <div className="copies-refno-field"><label htmlFor="copies-refno-input">{label('field:refNo','copiesRefNo')}</label><label className="copies-total-toggle"><input type="checkbox" checked={Boolean(form.manualRefNo)} onChange={event => setForm({ ...form, manualRefNo: event.target.checked, refNo: event.target.checked ? (form.refNo || nextRefNo(rows, sheets, activeId)) : form.id ? nextRefNo(rows.filter(row => row.id !== form.id), sheets, activeId) : '' })} />{t('copiesCustomRefNo')}</label><input id="copies-refno-input" data-chat-field="refNo" inputMode="numeric" value={form.manualRefNo ? form.refNo : form.id ? form.refNo : nextRefNo(rows, sheets, activeId)} readOnly={!form.manualRefNo} onChange={event => /^\d*$/.test(event.target.value) && setForm({ ...form, refNo: event.target.value })} /></div>
           <div className="copies-autocomplete"><label><span>{label('field:customer','copiesCustomer')}</span><input data-chat-field="customer" required maxLength={20000} value={form.customer} role="combobox" aria-autocomplete="list" aria-expanded={autocomplete?.field === 'customer' && suggestions.length > 0} aria-controls="copies-customer-suggestions" aria-activedescendant={autocomplete?.field === 'customer' && suggestions.length ? `copies-customer-option-${autocomplete.index}` : undefined} onChange={event => { setForm({ ...form, customer: event.target.value }); setAutocomplete({ field: 'customer', sheetId: activeId, index: 0 }); }} onKeyDown={event => suggestionKeyDown(event, 'customer')} onBlur={() => setAutocomplete(null)} /></label>{autocomplete?.field === 'customer' && suggestions.length > 0 && <div id="copies-customer-suggestions" className="copies-suggestions" role="listbox" aria-label={label('field:customer','copiesCustomer')}>{suggestions.map((value, index) => <button key={value} id={`copies-customer-option-${index}`} type="button" tabIndex={-1} role="option" aria-selected={index === autocomplete.index} onPointerDown={event => { event.preventDefault(); selectSuggestion('customer', value); }} onClick={() => selectSuggestion('customer', value)}>{value}</button>)}</div>}</div>
@@ -146,13 +169,6 @@ function CopiesPage({ api, t, labels = {}, isVisible, language }: { api: CopiesA
             <div className="copies-autocomplete"><label className="copies-description"><span>{label('field:description','copiesDescription')}</span><textarea data-chat-field="description" required rows={5} maxLength={20000} value={form.description} role="combobox" aria-autocomplete="list" aria-expanded={autocomplete?.field === 'description' && suggestions.length > 0} aria-controls="copies-description-suggestions" aria-activedescendant={autocomplete?.field === 'description' && suggestions.length ? `copies-description-option-${autocomplete.index}` : undefined} onChange={event => { setForm({ ...form, description: event.target.value }); setAutocomplete({ field: 'description', sheetId: activeId, index: 0 }); }} onKeyDown={event => suggestionKeyDown(event, 'description')} onBlur={() => setAutocomplete(null)} /></label>{autocomplete?.field === 'description' && suggestions.length > 0 && <div id="copies-description-suggestions" className="copies-suggestions" role="listbox" aria-label={label('field:description','copiesDescription')}>{suggestions.map((value, index) => <button key={value} id={`copies-description-option-${index}`} type="button" tabIndex={-1} role="option" aria-selected={index === autocomplete.index} onPointerDown={event => { event.preventDefault(); selectSuggestion('description', value); }} onClick={() => selectSuggestion('description', value)}>{value}</button>)}</div>}</div>
             <div className="translation-actions copies-actions">
               <button className="primary-button" type="submit" disabled={!active}>{form.id ? t('copiesUpdate') : t('copiesAdd')}</button>
-              <button type="button" className="page-button" onClick={() => setForm(blankRow())}>{t('translationClear')}</button>
-              <button ref={saveButtonRef} type="button" className="page-button" disabled={!dirty || !active} onClick={() => void save()}>{t('translationSave')}</button>
-              <button type="button" className="page-button" disabled={!sheets.length} onClick={() => void exportFile()}>{t('translationExport')}</button>
-              <button type="button" className="page-button" onClick={() => void importFile()}>{t('translationImport')}</button>
-              <button type="button" className="page-button" disabled={!sheets.length} onClick={() => void createFile()}>{t('translationNewWorkbook')}</button>
-              <button type="button" className="page-button" onClick={() => setForm(current => ({ ...current, ...randomCopiesDetails(customerNameDescriptionData) }))}>{t('copiesRandomFill')}</button>
-              <button type="button" className="page-button" disabled={!sheets.length} onClick={() => setRefAudit(inspectSheetReferenceNumbers(sheets))}>{t('copiesCheckRefNumbers')}</button>
             </div>
           </div>
           <div className="copies-number-fields">
@@ -170,20 +186,18 @@ function CopiesPage({ api, t, labels = {}, isVisible, language }: { api: CopiesA
         <button type="button" className="page-button" onClick={() => void clearCache()}>{t('copiesClearCache')}</button>
         <span>{visibleRows.length} / {rows.length}</span>{message && <span role="status">{message}</span>}
       </div>
-      {active && <div ref={tableWrapRef} className="translation-table-wrap copies-table-wrap">
+      {active && <div ref={tableWrapRef} style={{ maxHeight: tableMaxHeight }} className="translation-table-wrap copies-table-wrap">
         <table className="translation-table copies-table"><thead><tr>{[['number','copiesNo'],['refNo','copiesRefNo'],['customer','copiesCustomer'],['description','copiesDescription'],['quantity','copiesQuantity'],['unitPrice','copiesUnitPrice'],['total','copiesTotal']].map(([key,fallback]) => <th key={key}>{labels[`header:${key}`]?.trim() || t(fallback)}</th>)}{customFields.map(id=><th key={id}>{labels[`custom:${id}:header`]}</th>)}<th>{t('translationActions')}</th></tr></thead>
           <tbody>
             {topPadding > 0 && <tr className="virtual-table-spacer" aria-hidden="true"><td colSpan={tableColumnCount} style={{ height: topPadding }} /></tr>}
-            {virtualRows.map(virtualRow => { const { row, index } = visibleRows[virtualRow.index]; return <tr key={virtualRow.key} data-index={virtualRow.index} ref={rowVirtualizer.measureElement}><td>{index + 1}</td><td>{row.refNo}</td><td>{row.customer}</td><td>{row.description}</td><td>{row.quantity}</td><td>{amount(row.unitPrice)}</td><td>{amount(rowTotal(row))}</td>{customFields.map(id=><td key={id}>{String(row[`custom:${id}`] ?? '')}</td>)}<td><button className="edit-location row-action-edit" type="button" onClick={() => setForm({ ...row, quantity: row.quantity, unitPrice: row.unitPrice })}>{t('edit')}</button><button className="edit-location row-action-delete" type="button" onClick={async () => { try { if (await window.confirm(t('translationDeleteConfirm'))) deleteRow(row); } catch (reason) { readError(reason); } }}>{t('translationDelete')}</button></td></tr>; })}
+            {virtualRows.map(virtualRow => { const { row, index } = visibleRows[virtualRow.index]; return <tr key={virtualRow.key} className={row.id === newEntryId ? 'new-entry-row' : ''} data-index={virtualRow.index} ref={rowVirtualizer.measureElement}><td>{index + 1}</td><td>{row.refNo}</td><td>{row.customer}</td><td>{row.description}</td><td>{row.quantity}</td><td>{amount(row.unitPrice)}</td><td>{amount(rowTotal(row))}</td>{customFields.map(id=><td key={id}>{String(row[`custom:${id}`] ?? '')}</td>)}<td><button className="edit-location row-action-edit" type="button" onClick={() => setForm({ ...row, quantity: row.quantity, unitPrice: row.unitPrice })}>{t('edit')}</button><button className="edit-location row-action-delete" type="button" onClick={async () => { try { if (await window.confirm(t('translationDeleteConfirm'))) deleteRow(row); } catch (reason) { readError(reason); } }}>{t('translationDelete')}</button></td></tr>; })}
             {bottomPadding > 0 && <tr className="virtual-table-spacer" aria-hidden="true"><td colSpan={tableColumnCount} style={{ height: bottomPadding }} /></tr>}
           </tbody>
           <tfoot><tr><td colSpan={6}>{t('copiesFooterTotal')}</td><td>{sheetTotal.toLocaleString('en-US')}</td><td colSpan={customFields.length} /><td /></tr><tr><td colSpan={8 + customFields.length}>{t('copiesFooterWords')}: {amountInWords(sheetTotal, language)}</td></tr><tr><td colSpan={3}>{t('copiesFooterInvoice')}</td><td colSpan={5 + customFields.length}>{t('copiesFooterSupplier')}</td></tr><tr><td colSpan={3} /><td colSpan={5 + customFields.length}>{t('copiesFooterSignature')}</td></tr></tfoot>
         </table>
       </div>
       }
-      <SheetPager sheets={sheets} activeId={activeId} t={t} onSelect={id => { setActiveId(id); setForm(blankRow()); }} />
     </section>
-    {error && <p className="error">{error}</p>}
     {sheetDialog && <div className="report-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setSheetDialog(null); }}><section className="report-dialog sheet-dialog" role="dialog" aria-modal="true" aria-labelledby="copies-sheet-dialog-title"><header><div><h2 id="copies-sheet-dialog-title">{t(sheetDialog.action === 'add' ? 'sheetAdd' : 'sheetRename')}</h2><p>{t('copiesSheetNamePrompt')}</p></div><button className="report-close-icon" type="button" aria-label={t('close')} onClick={() => setSheetDialog(null)}>&#10005;</button></header><form onSubmit={submitSheetName}><label className="sheet-name-field"><span>{t('copiesSheetNamePrompt')}</span><input autoFocus maxLength={31} value={sheetDialog.name} onChange={event => setSheetDialog({ ...sheetDialog, name: event.target.value })} /></label>{sheetDialogError && <p className="error" role="alert">{sheetDialogError}</p>}<footer><button className="page-button" type="button" onClick={() => setSheetDialog(null)}>{t('close')}</button><button className="primary-button" type="submit">{t(sheetDialog.action === 'add' ? 'sheetAdd' : 'sheetRename')}</button></footer></form></section></div>}
     {refAudit && (
       <div className="report-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setRefAudit(null); }}>

@@ -143,6 +143,14 @@ fn save_signature_settings(labels: serde_json::Value) -> Result<serde_json::Valu
     storage::save_signature_settings(labels)
 }
 #[tauri::command]
+fn get_signature_records() -> Result<serde_json::Value, String> {
+    storage::signature_records()
+}
+#[tauri::command]
+fn save_signature_records(sheets: serde_json::Value) -> Result<usize, String> {
+    storage::save_signature_records(sheets)
+}
+#[tauri::command]
 fn get_selector_settings(selector: String) -> Result<serde_json::Value, String> {
     storage::selector_settings(&selector)
 }
@@ -165,6 +173,12 @@ fn save_translations(sheets: serde_json::Value) -> Result<usize, String> {
 fn clear_translation_cache() -> Result<bool, String> {
     storage::clear_translations()
 }
+#[tauri::command]
+fn get_secured_sheets() -> Result<serde_json::Value, String> { storage::secured_sheets() }
+#[tauri::command]
+fn save_secured_sheets(sheets: serde_json::Value) -> Result<usize, String> { storage::save_secured_sheets(sheets) }
+#[tauri::command]
+fn clear_secured_cache() -> Result<bool, String> { storage::clear_secured() }
 #[tauri::command]
 fn read_report(value: String, state: State<'_, Arc<pdf::State>>) -> Result<String, String> {
     let path = std::fs::canonicalize(&value).map_err(|e| e.to_string())?;
@@ -321,6 +335,28 @@ async fn new_translation_workbook(
     .await
 }
 #[tauri::command]
+async fn import_secured_workbook(file: String, app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    run_workbook(app, move |state| workbook::import(state, "secured", &file, &storage::selector_settings("secured")?)).await
+}
+#[tauri::command]
+async fn refresh_secured_workbook(file: String, app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    run_workbook(app, move |state| workbook::import(state, "secured", &file, &storage::selector_settings("secured")?)).await
+}
+#[tauri::command]
+async fn resume_secured_workbook(file: String, source_map: serde_json::Value, revision: String, app: tauri::AppHandle) -> Result<(), String> {
+    run_workbook(app, move |state| workbook::resume_import(state, "secured", &file, &source_map, &revision, &storage::selector_settings("secured")?)).await
+}
+#[tauri::command]
+async fn save_secured_workbook(input: serde_json::Value, app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    run_workbook(app, move |state| Ok(workbook::save_secured(state, &input, &storage::selector_settings("secured")?))).await
+}
+#[tauri::command]
+fn export_secured_workbook(file: String, data: String, sheets: serde_json::Value) -> Result<String, String> { workbook::export_secured(&file, &data, &sheets) }
+#[tauri::command]
+async fn new_secured_workbook(file: String, sheets: serde_json::Value, app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    run_workbook(app, move |state| workbook::create(state, "secured", &file, &sheets, &storage::selector_settings("secured")?, "VI")).await
+}
+#[tauri::command]
 async fn import_signature_workbook(
     file: String,
     app: tauri::AppHandle,
@@ -370,7 +406,9 @@ async fn new_signature_workbook(
 }
 #[tauri::command]
 async fn clear_signature_cache(app: tauri::AppHandle) -> Result<bool, String> {
-    run_workbook(app, |state| state.clear("signature")).await
+    let cleared = run_workbook(app, |state| state.clear("signature")).await?;
+    storage::clear_signature_records()?;
+    Ok(cleared)
 }
 #[tauri::command]
 async fn import_copies_workbook(
@@ -915,11 +953,16 @@ pub fn run() {
             save_home_favorites,
             get_signature_settings,
             save_signature_settings,
+            get_signature_records,
+            save_signature_records,
             get_selector_settings,
             save_selector_settings,
             get_translations,
             save_translations,
             clear_translation_cache,
+            get_secured_sheets,
+            save_secured_sheets,
+            clear_secured_cache,
             read_report,
             open_path,
             count_scan,
@@ -939,6 +982,12 @@ pub fn run() {
             save_translation_workbook,
             export_translation_workbook,
             new_translation_workbook,
+            import_secured_workbook,
+            refresh_secured_workbook,
+            resume_secured_workbook,
+            save_secured_workbook,
+            export_secured_workbook,
+            new_secured_workbook,
             import_signature_workbook,
             refresh_signature_workbook,
             save_signature_workbook,

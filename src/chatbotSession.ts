@@ -46,15 +46,15 @@ export function isChatSession(value: unknown): value is ChatSession {
       ['accepted', 'pending', 'complete', 'error', 'interrupted'].includes(message.status) && Number.isFinite(message.createdAt) &&
       (message.requestId === undefined || typeof message.requestId === 'string')) &&
     session.messages.filter(message => message.role === 'user').length === session.userQuestionCount;
-  const faqIds = ['rename', 'scan', 'count', 'merge', 'backup', 'translation', 'signature', 'copies', 'settings', 'privacy', 'word-recent', 'word-shortcuts', 'word-multiple-files', 'word-documents', 'features'];
+  const faqIds = ['rename', 'scan', 'count', 'merge', 'backup', 'translation', 'signature', 'copies', 'secured', 'settings', 'privacy', 'word-recent', 'word-shortcuts', 'word-multiple-files', 'word-documents', 'features'];
   return valid && session.messages.every(message => !message.context || (
-    ['home', 'rename', 'count', 'translation', 'signature', 'copies', 'word', 'calendar', 'settings'].includes(message.context.selector) &&
+    ['home', 'rename', 'count', 'translation', 'signature', 'copies', 'secured', 'word', 'calendar', 'settings'].includes(message.context.selector) &&
     (!message.context.fieldId || ['refNo', 'quantity', 'unitPrice', 'totalAmount', 'customer', 'description'].includes(message.context.fieldId)) &&
     (!message.context.validationCode || ['copiesNumbersInvalid', 'browser-invalid', 'signatureHeaderInvalid'].includes(message.context.validationCode)) &&
     (!message.context.errorCode || ['access_error', 'file_not_found', 'workbook_format_error', 'ipc_error', 'online_error', 'validation_error', 'operation_error'].includes(message.context.errorCode)) &&
     (!message.context.previousFaqId || faqIds.includes(message.context.previousFaqId)) &&
     (!message.context.faqIds || Array.isArray(message.context.faqIds) && message.context.faqIds.length <= 3 && message.context.faqIds.every(id => faqIds.includes(id))) &&
-    (!message.context.page || ['editor', 'home', 'storage', 'settings', 'translation', 'signature', 'copies'].includes(message.context.page)) &&
+    (!message.context.page || ['editor', 'home', 'storage', 'settings', 'translation', 'signature', 'copies', 'secured'].includes(message.context.page)) &&
     (!message.context.uiIds || Array.isArray(message.context.uiIds) && message.context.uiIds.length <= 3 && message.context.uiIds.every(id => typeof id === 'string' && id.length <= 50))
   ));
 }

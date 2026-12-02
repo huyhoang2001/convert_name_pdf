@@ -1,0 +1,11 @@
+import type { SecuredRow, SecuredSheet } from './securedTypes';
+export const RECENT_DAYS: number;
+export const FREQUENT_THRESHOLD: number;
+export function upperText(value: unknown): string;
+export function foldSecuredText(value: unknown): string;
+export function validSecuredNumber(value: unknown): boolean;
+export function duplicateSecuredNumbers(rows: SecuredRow[]): Set<number>;
+export function insertSecuredRow(rows: SecuredRow[], row: SecuredRow): SecuredRow[];
+export function securedContractSuggestions(sheets: SecuredSheet[], query?: string, today?: Date): { frequent: { text: string; key: string; count: number; latest: string }[]; all: { text: string; key: string }[] };
+export function securedPersonSuggestions(sheets: SecuredSheet[], query?: string): string[];
+export function normalizedNotary(value: unknown): string;

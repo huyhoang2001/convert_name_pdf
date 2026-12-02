@@ -120,6 +120,32 @@
       "marker": "tool:'copies'"
     },
     {
+      "id": "home-secured",
+      "selector": "home",
+      "label": {
+        "EN": "Secured transactions",
+        "VI": "Giao dịch bảo đảm"
+      },
+      "labelKey": "securedTransactions",
+      "terms": [
+        "secured transactions",
+        "secured register",
+        "notarization register",
+        "giao dich bao dam",
+        "so giao dich bao dam"
+      ],
+      "path": {
+        "EN": "Home → Secured transactions card",
+        "VI": "Trang chủ → thẻ Giao dịch bảo đảm"
+      },
+      "action": {
+        "EN": "Opens the secured-transactions Excel register.",
+        "VI": "Mở sổ giao dịch bảo đảm trong Excel."
+      },
+      "source": "src/ui.tsx",
+      "marker": "tool:'secured'"
+    },
+    {
       "id": "home-word",
       "selector": "home",
       "label": {

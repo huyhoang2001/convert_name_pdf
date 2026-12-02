@@ -11,7 +11,7 @@ export type StorageField = readonly [
 ];
 
 export type StorageSelector = {
-  id: 'copies' | 'count' | 'rename' | 'signature' | 'translation' | 'word';
+  id: 'copies' | 'count' | 'rename' | 'signature' | 'translation' | 'secured' | 'word';
   label: Key;
   note: Key;
   // Only fields backed by a persisted setting are editable (spec §6).
@@ -32,6 +32,7 @@ export const storageSelectors: readonly StorageSelector[] = [
   },
   { id: 'signature', label: 'signatureAuthentication', note: 'storageNoteSignature', fields: [] },
   { id: 'translation', label: 'translation', note: 'storageNoteTranslation', fields: [] },
+  { id: 'secured', label: 'securedTransactions', note: 'storageNoteSecured', fields: [] },
   { id: 'word', label: 'wordTemplates', note: 'wordFolders', fields: [] },
 ];
 

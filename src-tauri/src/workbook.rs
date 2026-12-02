@@ -5,7 +5,7 @@ use serde_json::{Map, Value, json};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
-    io::{Cursor, Write},
+    io::{Cursor, Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -51,6 +51,9 @@ const T_VI: [&str; 9] = [
     "Phí chứng thực",
     "Ghi chú",
 ];
+const B_KEYS: [&str; 10] = ["number", "date", "person", "contractType", "notary", "fee", "remuneration", "property", "notes", "notes2"];
+const B_VI: [&str; 10] = ["Số công chứng", "Ngày, tháng năm công chứng", "Thông tin về người yêu cầu công chứng", "Loại hợp đồng, giao dịch", "Họ và tên công chứng viên ký văn bản công chứng", "Phí công chứng", "Thù lao công chứng, chi phí khác", "Tài sản là đối tượng của hợp đồng, giao dịch", "Ghi chú", "Ghi chú 2"];
+const B_EN: [&str; 10] = ["Notarization number", "Notarization date", "Requesting party", "Contract / transaction type", "Notary", "Notarization fee", "Remuneration / other costs", "Subject property", "Notes", "Notes 2"];
 const S_KEYS: [&str; 8] = [
     "number",
     "date",
@@ -226,6 +229,81 @@ fn indexed_rows(sheet: &Worksheet) -> Vec<(u32, Vec<String>)> {
         .map(|row| (row, (1..=sheet.get_highest_column().min(220)).map(|col| cell(sheet, col, row)).collect()))
         .collect()
 }
+fn secured_indexed_rows(sheet: &Worksheet) -> Vec<(u32, Vec<String>)> {
+    let mut rows = std::collections::BTreeMap::<u32, Vec<String>>::new();
+    for cell in sheet.get_cell_collection() {
+        let coordinate = cell.get_coordinate();
+        let row = *coordinate.get_row_num();
+        let column = *coordinate.get_col_num();
+        if row == 0 || row > 100_500 || column == 0 || column > 220 { continue; }
+        let value = cell.get_value().to_string();
+        if value.trim().is_empty() && cell.get_formula().is_empty() { continue; }
+        let values = rows.entry(row).or_default();
+        if values.len() < column as usize { values.resize(column as usize, String::new()); }
+        values[column as usize - 1] = value;
+    }
+    rows.into_iter().collect()
+}
+fn secured_number(value: &str) -> Option<u32> {
+    let number = value.trim().parse::<u32>().ok()?;
+    (number > 0 && number <= 999_999).then_some(number)
+}
+fn register_number(kind: &str, value: &str) -> Option<u32> {
+    if kind == "secured" { secured_number(value) } else { numeric_stt(value) }
+}
+fn parse_secured_register(sheet: &Worksheet, settings: &Value) -> Option<Value> {
+    let all = secured_indexed_rows(sheet);
+    for (start, (_, header)) in all.iter().enumerate() {
+        let Some(indexes) = matching_register("secured", header, settings) else { continue };
+        let custom_indexes = custom(settings).into_iter().map(|(id, name)| {
+            (id, header.iter().position(|value| normalize(value) == normalize(&name)))
+        }).collect::<Vec<_>>();
+        let mut rows = Vec::new();
+        let mut slots = Map::new();
+        let mut counts = HashMap::<u32, usize>::new();
+        let mut invalid_dates = 0usize;
+        for (row_number, values) in all.iter().skip(start + 1) {
+            let (row_start, row_end) = merged_span(sheet, indexes[0] as u32 + 1, *row_number)
+                .map(|(_, first, _, last)| (first, last)).unwrap_or((*row_number, *row_number));
+            if row_start != *row_number { continue; }
+            let number = secured_number(values.get(indexes[0]).map(String::as_str).unwrap_or(""));
+            let business = indexes.iter().enumerate().skip(1).any(|(_, column)| *column != usize::MAX && (*row_number..=row_end).any(|r| has_cell_content(sheet, *column, r)))
+                || custom_indexes.iter().any(|(_, column)| column.is_some_and(|column| (*row_number..=row_end).any(|r| has_cell_content(sheet, column, r))));
+            if !business {
+                if let Some(number) = number { slots.entry(number.to_string()).or_insert(json!(row_number)); }
+                continue;
+            }
+            let mut record = Map::new();
+            record.insert("id".into(), json!(format!("secured-{}", Uuid::new_v4())));
+            for (index, key) in B_KEYS.iter().enumerate() {
+                let column = indexes[index];
+                let raw = if column == usize::MAX { String::new() } else { (*row_number..=row_end).map(|row| cell(sheet, column as u32 + 1, row)).filter(|value| !value.trim().is_empty()).collect::<Vec<_>>().join("\n") };
+                let value = if *key == "date" {
+                    let date = date_text(&raw);
+                    if !raw.trim().is_empty() && date == raw && NaiveDate::parse_from_str(&raw, "%Y-%m-%d").is_err() && raw.parse::<f64>().is_err() { invalid_dates += 1; raw }
+                    else { date }
+                } else { raw.trim_end().to_string() };
+                record.insert((*key).into(), json!(value));
+            }
+            if let Some(number) = number { *counts.entry(number).or_default() += 1; }
+            record.insert("workbookRow".into(), json!(row_number));
+            record.insert("workbookRowEnd".into(), json!(row_end));
+            for (id, column) in &custom_indexes {
+                let value = column.map(|col| cell(sheet, col as u32 + 1, *row_number)).unwrap_or_default();
+                record.insert(format!("custom:{id}"), json!(value));
+            }
+            rows.push(Value::Object(record));
+        }
+        let duplicate_numbers = counts.into_iter().filter_map(|(number, count)| (count > 1).then_some(number)).collect::<Vec<_>>();
+        rows.sort_by(|left, right| {
+            secured_number(&string(left, "number")).unwrap_or(u32::MAX)
+                .cmp(&secured_number(&string(right, "number")).unwrap_or(u32::MAX))
+                .then_with(|| left["workbookRow"].as_u64().cmp(&right["workbookRow"].as_u64()))
+        });
+        return Some(json!({"rows":rows,"slots":slots,"duplicateNumbers":duplicate_numbers,"invalidDateCount":invalid_dates,"notes2Available":indexes[9] != usize::MAX}));
+    }
+    None
+}
 fn numeric_stt(value: &str) -> Option<u32> {
     let number = value.trim().parse::<u32>().ok()?;
     (number > 0 && number <= 100_499).then_some(number)
@@ -332,6 +410,10 @@ fn custom(settings: &Value) -> Vec<(String, String)> {
 }
 fn header_candidates(kind: &str, settings: &Value, language: &str) -> Vec<String> {
     match kind {
+        "secured" => B_KEYS.iter().enumerate().map(|(i, key)| {
+            settings.get(format!("header:{key}")).and_then(Value::as_str).filter(|v| !v.trim().is_empty())
+                .unwrap_or(if language == "EN" { B_EN[i] } else { B_VI[i] }).to_string()
+        }).collect(),
         "translation" => T_KEYS
             .iter()
             .enumerate()
@@ -371,6 +453,33 @@ fn header_candidates(kind: &str, settings: &Value, language: &str) -> Vec<String
     }
 }
 fn matching_register(kind: &str, row: &[String], settings: &Value) -> Option<Vec<usize>> {
+    if kind == "secured" {
+        let configured = header_candidates(kind, settings, "VI");
+        let property = row.iter().position(|value| normalize(value) == normalize(&configured[7]) || normalize(value) == normalize(B_VI[7]))?;
+        let note_columns = row.iter().enumerate().filter_map(|(index, value)| {
+            let actual = normalize(value);
+            let matches = [configured[8].as_str(), configured[9].as_str(), B_VI[8], B_EN[8]].iter().any(|header| actual == normalize(header));
+            (index > property && matches).then_some(index)
+        }).collect::<Vec<_>>();
+        let mut result = Vec::with_capacity(B_KEYS.len());
+        for index in 0..8 {
+            let expected = &configured[index];
+            let aliases = [B_VI[index], B_EN[index]];
+            let found = row.iter().position(|value| {
+                let actual = normalize(value);
+                let matches = std::iter::once(expected.as_str()).chain(aliases.iter().copied()).any(|option| {
+                    let wanted = normalize(option);
+                    actual == wanted || (actual.len().min(wanted.len()) >= 32 && (actual.starts_with(&wanted) || wanted.starts_with(&actual)))
+                });
+                matches && (index != 7 || normalize(value) == normalize(&configured[7]) || normalize(value) == normalize(B_VI[7]))
+            })?;
+            if result.contains(&found) { return None; }
+            result.push(found);
+        }
+        result.push(*note_columns.first().unwrap_or(&usize::MAX));
+        result.push(*note_columns.get(1).unwrap_or(&usize::MAX));
+        return Some(result);
+    }
     let mut result = Vec::new();
     let configured = header_candidates(kind, settings, "VI");
     let keys: &[&str] = if kind == "translation" {
@@ -406,6 +515,7 @@ fn matching_register(kind: &str, row: &[String], settings: &Value) -> Option<Vec
     Some(result)
 }
 fn parse_register(kind: &str, sheet: &Worksheet, settings: &Value) -> Option<Value> {
+    if kind == "secured" { return parse_secured_register(sheet, settings); }
     let all = indexed_rows(sheet);
     let keys: &[&str] = if kind == "translation" {
         &T_KEYS
@@ -655,6 +765,69 @@ fn resolve_import_file(file: &str) -> Result<PathBuf, String> {
 fn load(file: &Path) -> Result<xlsx::structs::Spreadsheet, String> {
     xlsx::reader::xlsx::read(file).map_err(|_|"This file could not be read as an Excel .xlsx workbook. It may be damaged, password-protected, or saved in an unsupported format.".into())
 }
+fn load_secured(file: &Path) -> Result<xlsx::structs::Spreadsheet, String> {
+    let input = File::open(file).map_err(|e| e.to_string())?;
+    let mut archive = zip::ZipArchive::new(input).map_err(|e| e.to_string())?;
+    let temp = std::env::temp_dir().join(format!("b6h-secured-import-{}.xlsx", Uuid::new_v4()));
+    let result = (|| {
+        let output = File::create(&temp).map_err(|e| e.to_string())?;
+        let mut writer = zip::ZipWriter::new(output);
+        let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index).map_err(|e| e.to_string())?;
+            let name = entry.name().to_owned();
+            let is_dir = entry.is_dir();
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            // shortcut: preserve blank-cell styling for normal sheets; revisit if a large sheet uses it as meaningful content.
+            if name.starts_with("xl/worksheets/") && name.ends_with(".xml") && bytes.len() > 32_000_000 {
+                bytes = strip_empty_cells(&bytes)?;
+            }
+            if is_dir { writer.add_directory(name, options).map_err(|e| e.to_string())?; }
+            else { writer.start_file(name, options).map_err(|e| e.to_string())?; writer.write_all(&bytes).map_err(|e| e.to_string())?; }
+        }
+        writer.finish().map_err(|e| e.to_string())?;
+        load(&temp)
+    })();
+    let _ = fs::remove_file(temp);
+    result
+}
+fn strip_empty_cells(xml: &[u8]) -> Result<Vec<u8>, String> {
+    use quick_xml::{events::Event, Reader, Writer};
+    let mut reader = Reader::from_reader(Cursor::new(xml));
+    let mut writer = Writer::new(Vec::with_capacity(xml.len().min(8_000_000)));
+    let mut buffer = Vec::new();
+    let mut cell_events: Option<Vec<Event<'static>>> = None;
+    let mut keep_cell = false;
+    loop {
+        let event = reader.read_event_into(&mut buffer).map_err(|e| e.to_string())?.into_owned();
+        buffer.clear();
+        if let Some(events) = cell_events.as_mut() {
+            match &event {
+                Event::Start(element) if element.name().as_ref() == b"f" || element.name().as_ref() == b"is" => keep_cell = true,
+                Event::Empty(element) if element.name().as_ref() == b"f" || element.name().as_ref() == b"is" => keep_cell = true,
+                Event::Text(text) if text.unescape().is_ok_and(|value| !value.trim().is_empty()) => keep_cell = true,
+                Event::End(element) if element.name().as_ref() == b"c" => {
+                    events.push(event);
+                    if keep_cell { for event in events.drain(..) { writer.write_event(event).map_err(|e| e.to_string())?; } }
+                    cell_events = None;
+                    keep_cell = false;
+                    continue;
+                }
+                _ => {}
+            }
+            events.push(event);
+        } else {
+            match &event {
+                Event::Start(element) if element.name().as_ref() == b"c" => cell_events = Some(vec![event]),
+                Event::Empty(element) if element.name().as_ref() == b"c" => {}
+                Event::Eof => break,
+                _ => writer.write_event(event).map_err(|e| e.to_string())?,
+            }
+        }
+    }
+    Ok(writer.into_inner())
+}
 fn workbook_hash(path: &Path) -> Result<String, String> {
     let bytes = fs::read(path).map_err(|e| format!("Could not read workbook: {e}"))?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
@@ -742,7 +915,7 @@ pub fn import(state: &State, kind: &str, file: &str, settings: &Value) -> Result
     let path = resolve_import_file(file)?;
     let path = fs::canonicalize(path).map_err(|e| e.to_string())?;
     let source_zone = zone_identifier(&path)?.map(|bytes| BASE64.encode(bytes));
-    let book = load(&path)?;
+    let book = if kind == "secured" { load_secured(&path)? } else { load(&path)? };
     let mut sheets = Vec::new();
     let mut source = Map::new();
     for sheet in book.get_sheet_collection() {
@@ -772,12 +945,29 @@ pub fn import(state: &State, kind: &str, file: &str, settings: &Value) -> Result
         .iter()
         .map(|(k, v)| (k.clone(), v.as_str().unwrap().into()))
         .collect();
+    let revision = workbook_hash(&path)?;
     state
         .imported
         .lock()
         .map_err(|e| e.to_string())?
-        .insert(path.clone(), (kind.into(), source_map, workbook_hash(&path)?));
-    Ok(json!({"file":path.to_string_lossy(),"sheets":sheets,"sourceMap":source}))
+        .insert(path.clone(), (kind.into(), source_map, revision.clone()));
+    Ok(json!({"file":path.to_string_lossy(),"sheets":sheets,"sourceMap":source,"revision":revision}))
+}
+pub fn resume_import(state: &State, kind: &str, file: &str, source: &Value, revision: &str, settings: &Value) -> Result<(), String> {
+    let path = fs::canonicalize(valid_file(file)?).map_err(|_| "The imported workbook is no longer available.".to_string())?;
+    if workbook_hash(&path)? != revision { return Err("The workbook changed outside B6H. Refresh it before saving.".into()); }
+    let source = source.as_object().ok_or("Invalid register source map.")?;
+    if source.is_empty() { return Err("Invalid register source map.".into()); }
+    let book = if kind == "secured" { load_secured(&path)? } else { load(&path)? };
+    let mut names = HashSet::new();
+    let mut imported = HashMap::new();
+    for (id, name) in source {
+        let name = name.as_str().ok_or("Invalid register source map.")?;
+        if id.is_empty() || !names.insert(name.to_lowercase()) || book.get_sheet_by_name(name).and_then(|sheet| register_columns(sheet, kind, settings)).is_none() { return Err("The imported workbook layout changed. Refresh it before saving.".into()); }
+        imported.insert(id.clone(), name.to_string());
+    }
+    state.imported.lock().map_err(|error| error.to_string())?.insert(path, (kind.into(), imported, revision.into()));
+    Ok(())
 }
 fn set_cell(sheet: &mut Worksheet, col: u32, row: u32, value: &str, numeric: bool) {
     let cell = sheet.get_cell_mut((col, row));
@@ -905,6 +1095,7 @@ fn append_register(
     settings: &Value,
     language: &str,
 ) -> Result<(), String> {
+    if kind == "secured" { return append_secured_register(book, sheets, settings, language); }
     for register in sheets {
         let name = string(register, "name");
         if name.trim().is_empty() || name.chars().count() > 31 {
@@ -1008,6 +1199,9 @@ fn append_register(
         }
         let last = (rows.len() + 1 + usize::from(reserved_number.is_some())) as u32;
         decorate(sheet, last, headers.len(), &widths, false);
+        if let Some(column) = keys.iter().position(|key| *key == "person") {
+            for row in 2..=last { sheet.get_style_mut((column as u32 + 1, row)).get_alignment_mut().set_horizontal(HorizontalAlignmentValues::Left); }
+        }
         for (i, key) in keys.iter().enumerate() {
             let format = match *key {
                 "number" if kind == "translation" => Some("00"),
@@ -1028,9 +1222,86 @@ fn append_register(
     }
     Ok(())
 }
+fn append_secured_register(book: &mut xlsx::structs::Spreadsheet, sheets: &[Value], settings: &Value, language: &str) -> Result<(), String> {
+    let mut headers = header_candidates("secured", settings, language);
+    headers.truncate(B_KEYS.len() - 1);
+    let output_keys = &B_KEYS[..B_KEYS.len() - 1];
+    let custom_fields = custom(settings);
+    headers.extend(custom_fields.iter().map(|(_, header)| header.clone()));
+    for register in sheets {
+        let name = string(register, "name");
+        if name.trim().is_empty() || name.chars().count() > 31 || name.chars().any(|c| "\\/?*:[ ]".contains(c) && c != ' ') { return Err("Invalid register sheet name.".into()); }
+        let sheet = book.new_sheet(&name).map_err(|error| error.to_string())?;
+        for (column, header) in headers.iter().enumerate() { set_cell(sheet, column as u32 + 1, 1, header, false); }
+        let rows = register.get("rows").and_then(Value::as_array).ok_or("Invalid secured register rows")?;
+        if rows.len() > 100_000 { return Err("Invalid secured register rows".into()); }
+        for (row_index, record) in rows.iter().enumerate() {
+            let excel_row = row_index as u32 + 2;
+            for (column, key) in output_keys.iter().enumerate() {
+                let raw = string(record, key);
+                let value = match *key {
+                    "number" => raw,
+                    "date" => date_serial(&raw).unwrap_or(raw),
+                    "fee" | "remuneration" => raw.replace(',', ""),
+                    "person" | "contractType" | "notary" | "property" | "notes" | "notes2" => raw.to_uppercase(),
+                    _ => raw,
+                };
+                let numeric = matches!(*key, "number" | "fee" | "remuneration" | "date") && !value.is_empty();
+                set_cell(sheet, column as u32 + 1, excel_row, &value, numeric);
+                if *key == "date" { sheet.get_style_mut((column as u32 + 1, excel_row)).get_number_format_mut().set_format_code("dd/mm/yyyy"); }
+                if *key == "number" { sheet.get_style_mut((column as u32 + 1, excel_row)).get_number_format_mut().set_format_code("0"); }
+                if matches!(*key, "fee" | "remuneration") { sheet.get_style_mut((column as u32 + 1, excel_row)).get_number_format_mut().set_format_code("#,##0"); }
+            }
+            for (index, (id, _)) in custom_fields.iter().enumerate() {
+                let value = string(record, &format!("custom:{id}")).to_uppercase();
+                set_cell(sheet, (output_keys.len() + index + 1) as u32, excel_row, &value, false);
+            }
+            let width_count = headers.len();
+            for column in 1..=width_count as u32 {
+                let style = sheet.get_style_mut((column, excel_row));
+                style.get_font_mut().set_name("Times New Roman").set_size(14.0).set_bold(false);
+                let alignment = style.get_alignment_mut(); alignment.set_horizontal(if matches!(output_keys.get(column as usize - 1), Some(&"person") | Some(&"property")) { HorizontalAlignmentValues::Left } else { HorizontalAlignmentValues::Center }); alignment.set_vertical(VerticalAlignmentValues::Center); alignment.set_wrap_text(true);
+            }
+            let lines = output_keys.iter().map(|key| string(record, key)).chain(custom_fields.iter().map(|(id, _)| string(record, &format!("custom:{id}")))).map(|value| value.lines().count()).max().unwrap_or(1).max(1);
+            sheet.get_row_dimension_mut(&excel_row).set_height((lines as f64 * 20.0 + 8.0).clamp(28.0, 300.0));
+        }
+        for column in 1..=headers.len() as u32 { let width = [13.5,14.0,56.0,30.0,18.5,16.0,15.0,69.0,9.0].get(column as usize - 1).copied().unwrap_or(20.0); sheet.get_column_dimension_by_number_mut(&column).set_width(width); }
+        for column in 1..=headers.len() as u32 {
+            let style = sheet.get_style_mut((column, 1));
+            style.get_font_mut().set_name("Times New Roman").set_size(14.0).set_bold(true);
+            let alignment = style.get_alignment_mut(); alignment.set_horizontal(HorizontalAlignmentValues::Center); alignment.set_vertical(VerticalAlignmentValues::Center); alignment.set_wrap_text(true);
+        }
+        let last_row = rows.len() as u32 + 1;
+        sheet.set_auto_filter(format!("A1:{}{}", xlsx::helper::coordinate::string_from_column_index(&(headers.len() as u32)), last_row));
+    }
+    Ok(())
+}
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn secured_new_workbooks_omit_notes2_and_middle_align_cells() {
+        let mut workbook = xlsx::new_file_empty_worksheet();
+        let register = json!({"name":"Register","rows":[{"id":"row","number":"1","date":"2026-12-01","person":"PERSON","contractType":"TYPE","notary":"NOTARY","fee":"","remuneration":"","property":"PROPERTY","notes":"NOTES","notes2":"HIDDEN"}]});
+        append_secured_register(&mut workbook, std::slice::from_ref(&register), &json!({}), "VI").unwrap();
+        let sheet = workbook.get_sheet_by_name("Register").unwrap();
+        assert_eq!(sheet.get_highest_column(), 9);
+        assert_eq!(sheet.get_value("I2"), "NOTES");
+        assert!(sheet.get_cell("J2").is_none());
+        assert_eq!(*sheet.get_style((1, 2)).get_alignment().unwrap().get_vertical(), VerticalAlignmentValues::Center);
+    }
+
+    #[test]
+    fn secured_import_strips_only_empty_styled_cells() {
+        let xml = br#"<worksheet><sheetData><row r="1"><c r="A1" s="4"/><c r="A2" s="4"></c><c r="B2" t="s"><v>2</v></c><c r="C2"><f>1+1</f><v>2</v></c></row></sheetData></worksheet>"#;
+        let cleaned = String::from_utf8(strip_empty_cells(xml).unwrap()).unwrap();
+        assert!(!cleaned.contains("A1"));
+        assert!(!cleaned.contains("A2"));
+        assert!(cleaned.contains("B2"));
+        assert!(cleaned.contains("<v>2</v>"));
+        assert!(cleaned.contains("<f>1+1</f>"));
+    }
+
     use super::*;
 
     fn signature_fixture(file: &Path, partial_slot: bool) {
@@ -1069,6 +1340,211 @@ mod tests {
         set_cell(sheet, 3, next + 1, "Record 03", false);
         sheet.get_cell_mut("J2").set_formula("SUM(1,1)").set_formula_result_default("2");
         xlsx::writer::xlsx::write(&book, file).unwrap();
+    }
+    fn secured_fixture(file: &Path) {
+        let mut book = xlsx::new_file_empty_worksheet();
+        book.new_sheet("Sheet1").unwrap().get_cell_mut("A1").set_value("Keep cover");
+        book.new_sheet("Sheet2").unwrap().get_cell_mut("P7").set_value("Keep second sheet");
+        let sheet = book.new_sheet("THÁNG 6-26").unwrap();
+        for (column, header) in header_candidates("secured", &json!({}), "VI").iter().enumerate() {
+            set_cell(sheet, column as u32 + 1, 1, header, false);
+        }
+        set_cell(sheet, 1, 2, "1", true);
+        set_cell(sheet, 1, 3, "2", true);
+        set_cell(sheet, 2, 3, "2026-11-30", false);
+        set_cell(sheet, 3, 3, "Existing person", false);
+        sheet.get_cell_mut("D3").set_value("HỢP ĐỒNG");
+        sheet.get_cell_mut("E3").set_value("Nguyễn Văn A");
+        sheet.get_cell_mut("F3").set_formula("SUM(4,5)").set_formula_result_default("9");
+        set_cell(sheet, 1, 4, "2", true);
+        set_cell(sheet, 3, 4, "Second duplicate", false);
+        set_cell(sheet, 3, 5, "Untouched row", false);
+        sheet.get_style_mut((3, 5)).get_font_mut().set_name("Arial").set_size(11.0);
+        sheet.get_cell_mut("K3").set_value("Outside mapped columns");
+        sheet.get_cell_mut("F20").set_formula("SUM(1,2)").set_formula_result_default("3");
+        sheet.get_column_dimension_mut("A").set_width(13.5);
+        sheet.get_column_dimension_mut("J").set_width(0.0).set_hidden(true);
+        sheet.set_auto_filter("D1:D20");
+        let mut user_format = xlsx::ConditionalFormatting::default();
+        user_format.get_sequence_of_references_mut().set_sqref("K3");
+        let mut user_formula = xlsx::Formula::default(); user_formula.set_string_value("1=1");
+        let mut user_rule = xlsx::ConditionalFormattingRule::default(); user_rule.set_type(xlsx::ConditionalFormatValues::Expression).set_formula(user_formula);
+        user_format.add_conditional_collection(user_rule);
+        sheet.add_conditional_formatting_collection(user_format);
+        let mut pane = xlsx::structs::Pane::default();
+        let mut top_left = xlsx::structs::Coordinate::default();
+        top_left.set_coordinate("A339");
+        pane.set_vertical_split(338.0).set_top_left_cell(top_left);
+        let mut view = xlsx::structs::SheetView::default();
+        view.set_pane(pane);
+        sheet.get_sheet_views_mut().add_sheet_view_list_mut(view);
+        xlsx::writer::xlsx::write(&book, file).unwrap();
+    }
+    fn mark_secured_array_formula(file: &Path) {
+        use std::io::Read;
+        use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
+        let source = File::open(file).unwrap();
+        let mut archive = ZipArchive::new(source).unwrap();
+        let temp = file.with_extension("array-fixture.xlsx");
+        let mut writer = ZipWriter::new(File::create(&temp).unwrap());
+        let mut found = false;
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index).unwrap();
+            let name = entry.name().to_owned();
+            let is_dir = entry.is_dir();
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            if name == "xl/worksheets/sheet3.xml" {
+                let xml = String::from_utf8(bytes).unwrap();
+                assert!(xml.contains("<f>SUM(1,2)</f>"));
+                bytes = xml.replace("<f>SUM(1,2)</f>", "<f t=\"array\" ref=\"F20:G20\">SUM(1,2)</f>").into_bytes();
+                found = true;
+            }
+            let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            if is_dir { writer.add_directory(name, options).unwrap(); }
+            else { writer.start_file(name, options).unwrap(); writer.write_all(&bytes).unwrap(); }
+        }
+        writer.finish().unwrap();
+        assert!(found);
+        fs::remove_file(file).unwrap();
+        fs::rename(temp, file).unwrap();
+    }
+    #[test]
+    fn secured_import_omits_number_only_slots_and_saves_into_matching_slot() {
+        use std::io::Read;
+        let root = std::env::temp_dir().join(format!("b6h-secured-slot-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let file = root.join("register.xlsx");
+        secured_fixture(&file);
+        mark_secured_array_formula(&file);
+        let state = State::default();
+        let mut imported = import(&state, "secured", &file.to_string_lossy(), &json!({})).unwrap();
+        let register = &imported["sheets"][0];
+        assert_eq!(register["rows"].as_array().unwrap().len(), 4, "{register}");
+        assert_eq!(register["slots"]["1"], 2);
+        assert_eq!(register["duplicateNumbers"], json!([2]));
+        imported["sheets"][0]["rows"].as_array_mut().unwrap().iter_mut().find(|row| row["workbookRow"] == 3).unwrap()["person"] = json!("Edited person");
+        imported["sheets"][0]["rows"].as_array_mut().unwrap().iter_mut().find(|row| row["workbookRow"] == 3).unwrap()["touched"] = json!(true);
+        imported["sheets"][0]["rows"].as_array_mut().unwrap().push(json!({"id":"new-row","number":"1","date":"2026-12-01","person":"New person","contractType":"Sale","notary":"Notary","fee":"","remuneration":"","property":"","notes":"","notes2":"","touched":true}));
+        let saved = save_secured(&state, &imported, &json!({}));
+        assert_eq!(saved["status"], "success", "{saved}");
+        assert_eq!(saved["rowLocators"]["new-row"], 2);
+        let reopened = load(&file).unwrap();
+        let sheet = reopened.get_sheet_by_name("THÁNG 6-26").unwrap();
+        assert_eq!(sheet.get_value("C2"), "NEW PERSON");
+        assert_eq!(sheet.get_value("C3"), "EDITED PERSON");
+        assert_eq!(*sheet.get_style((3, 3)).get_alignment().unwrap().get_vertical(), VerticalAlignmentValues::Center);
+        assert_eq!(sheet.get_cell((6, 3)).unwrap().get_formula(), "SUM(4,5)");
+        assert_eq!(sheet.get_value("K3"), "Outside mapped columns");
+        assert_eq!(sheet.get_cell((6, 20)).unwrap().get_formula(), "SUM(1,2)");
+        assert_eq!(sheet.get_value("C5"), "Untouched row");
+        assert_eq!(sheet.get_style("C5").get_font().unwrap().get_name(), "Arial");
+        let mut archive = zip::ZipArchive::new(File::open(&file).unwrap()).unwrap();
+        let mut xml = String::new();
+        archive.by_name("xl/worksheets/sheet3.xml").unwrap().read_to_string(&mut xml).unwrap();
+        assert!(xml.contains("<f t=\"array\" ref=\"F20:G20\">SUM(1,2)</f>"));
+        assert_eq!(sheet.get_column_dimension("A").unwrap().get_width(), &13.5);
+        assert_eq!(sheet.get_style("C3").get_font().unwrap().get_name(), "Times New Roman");
+        assert_eq!(sheet.get_column_dimension("J").unwrap().get_width(), &0.0);
+        assert!(sheet.get_column_dimension("J").unwrap().get_hidden());
+        assert_eq!(sheet.get_auto_filter().unwrap().get_range().get_range(), "D1:D20");
+        let pane = sheet.get_sheets_views().get_sheet_view_list()[0].get_pane().unwrap();
+        assert_eq!(pane.get_top_left_cell().get_coordinate(), "A339");
+        assert!(sheet.get_conditional_formatting_collection().iter().flat_map(|format| format.get_conditional_collection()).any(|rule| rule.get_formula().is_some_and(|formula| formula.get_address_str() == "1=1")));
+        assert!(sheet.get_conditional_formatting_collection().iter().flat_map(|format| format.get_conditional_collection()).any(|rule| rule.get_formula().is_some_and(|formula| formula.get_address_str() == DUPLICATE_STT_FORMAT_MARKER)));
+        assert_eq!(reopened.get_sheet_by_name("Sheet2").unwrap().get_value("P7"), "Keep second sheet");
+        apply_row_locators(&mut imported, &saved);
+        imported["sheets"][0]["rows"].as_array_mut().unwrap().retain(|row| !(row["number"] == "2" && row["workbookRow"] == 4));
+        let cleaned = save_secured(&state, &imported, &json!({}));
+        assert_eq!(cleaned["status"], "success", "{cleaned}");
+        let reopened = load(&file).unwrap();
+        let sheet = reopened.get_sheet_by_name("THÁNG 6-26").unwrap();
+        assert!(!sheet.get_conditional_formatting_collection().iter().flat_map(|format| format.get_conditional_collection()).any(|rule| rule.get_formula().is_some_and(|formula| formula.get_address_str() == DUPLICATE_STT_FORMAT_MARKER)));
+        assert_eq!(reopened.get_sheet_by_name("Sheet1").unwrap().get_value("A1"), "Keep cover");
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn secured_headers_match_duplicate_notes_positionally_and_allow_one_note_column() {
+        let mut headers = B_VI[..8].iter().map(|header| header.to_string()).collect::<Vec<_>>();
+        headers.extend(["Ghi chú".to_string(), "Ghi chú".to_string()]);
+        let columns = matching_register("secured", &headers, &json!({})).unwrap();
+        assert_eq!(columns[8], 8);
+        assert_eq!(columns[9], 9);
+        headers.pop();
+        let columns = matching_register("secured", &headers, &json!({})).unwrap();
+        assert_eq!(columns[8], 8);
+        assert_eq!(columns[9], usize::MAX);
+        headers.remove(6);
+        assert!(matching_register("secured", &headers, &json!({})).is_none());
+    }
+    #[test]
+    fn secured_edits_can_change_number_and_require_confirmation_for_a_duplicate() {
+        let root = std::env::temp_dir().join(format!("b6h-secured-rekey-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let file = root.join("register.xlsx");
+        secured_fixture(&file);
+        let state = State::default();
+        let mut imported = import(&state, "secured", &file.to_string_lossy(), &json!({})).unwrap();
+        let row = imported["sheets"][0]["rows"].as_array_mut().unwrap().iter_mut().find(|row| row["workbookRow"] == 3).unwrap();
+        row["number"] = json!("3"); row["touched"] = json!(true);
+        let saved = save_secured(&state, &imported, &json!({}));
+        assert_eq!(saved["status"], "success", "{saved}");
+        apply_row_locators(&mut imported, &saved);
+        let row = imported["sheets"][0]["rows"].as_array_mut().unwrap().iter_mut().find(|row| row["workbookRow"] == 3).unwrap();
+        row["number"] = json!("2"); row["touched"] = json!(true);
+        let duplicate = save_secured(&state, &imported, &json!({}));
+        assert_eq!(duplicate["status"], "duplicate", "{duplicate}");
+        let row = imported["sheets"][0]["rows"].as_array_mut().unwrap().iter_mut().find(|row| row["workbookRow"] == 3).unwrap();
+        row["duplicateConfirmed"] = json!(true);
+        let confirmed = save_secured(&state, &imported, &json!({}));
+        assert_eq!(confirmed["status"], "success", "{confirmed}");
+        assert_eq!(load(&file).unwrap().get_sheet_by_name("THÁNG 6-26").unwrap().get_value("A3"), "2");
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn secured_add_delete_keep_physical_rows_and_table_stays_sorted() {
+        let root = std::env::temp_dir().join(format!("b6h-secured-fixed-rows-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let file = root.join("register.xlsx");
+        let mut book = xlsx::new_file_empty_worksheet();
+        let sheet = book.new_sheet("Register").unwrap();
+        for (index, header) in header_candidates("secured", &json!({}), "VI").iter().enumerate() { set_cell(sheet, index as u32 + 1, 1, header, false); }
+        set_cell(sheet, 1, 2, "2", true);
+        set_cell(sheet, 3, 2, "Existing record", false);
+        set_cell(sheet, 11, 3, "Unrelated cell below the register", false);
+        xlsx::writer::xlsx::write(&book, &file).unwrap();
+
+        let state = State::default();
+        let mut imported = import(&state, "secured", &file.to_string_lossy(), &json!({})).unwrap();
+        imported["sheets"][0]["rows"].as_array_mut().unwrap().push(json!({
+            "id":"new-low-stt","number":"1","date":"2026-12-02","person":"New record",
+            "contractType":"Sale","notary":"Notary","fee":"","remuneration":"",
+            "property":"","notes":"","notes2":"","touched":true
+        }));
+        let saved = save_secured(&state, &imported, &json!({}));
+        assert_eq!(saved["status"], "success", "{saved}");
+        assert_eq!(saved["rowLocators"]["new-low-stt"], 4);
+        let reopened = load(&file).unwrap();
+        let sheet = reopened.get_sheet_by_name("Register").unwrap();
+        assert_eq!(sheet.get_value("A2"), "2");
+        assert_eq!(sheet.get_value("C2"), "Existing record");
+        assert_eq!(sheet.get_value("K3"), "Unrelated cell below the register");
+        assert_eq!(sheet.get_value("A4"), "1");
+        assert_eq!(sheet.get_value("C4"), "NEW RECORD");
+
+        let mut refreshed = import(&state, "secured", &file.to_string_lossy(), &json!({})).unwrap();
+        let rows = refreshed["sheets"][0]["rows"].as_array_mut().unwrap();
+        assert_eq!(rows[0]["number"], "1");
+        assert_eq!(rows[1]["number"], "2");
+        rows.retain(|row| row["number"] != "2");
+        let deleted = save_secured(&state, &refreshed, &json!({}));
+        assert_eq!(deleted["status"], "success", "{deleted}");
+        let reopened = load(&file).unwrap();
+        let sheet = reopened.get_sheet_by_name("Register").unwrap();
+        assert_eq!(sheet.get_value("A2"), "2");
+        assert_eq!(sheet.get_value("C2"), "");
+        assert_eq!(sheet.get_value("K3"), "Unrelated cell below the register");
+        fs::remove_dir_all(root).unwrap();
     }
     fn signature_multi_group_fixture(file: &Path) {
         let mut book = xlsx::new_file_empty_worksheet(); let sheet = book.new_sheet("Register").unwrap();
@@ -2402,10 +2878,67 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 }
+fn preserve_array_formulas(source: &Path, candidate: &Path) -> Result<(), String> {
+    use std::io::Read;
+    use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
+    let cell_re = regex::Regex::new(r#"(?s)<c\b[^>]*\br="([^"]+)"[^>]*>.*?</c>"#).map_err(|error| error.to_string())?;
+    let formula_re = regex::Regex::new(r#"(?s)<f\b[^>]*>.*?</f>|<f\b[^>]*/>"#).map_err(|error| error.to_string())?;
+    let formula_with_attrs_re = regex::Regex::new(r#"(?s)<f([^>]*)>.*?</f>|<f([^>]*)/>"#).map_err(|error| error.to_string())?;
+    let mut source_zip = ZipArchive::new(File::open(source).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
+    let mut arrays = HashMap::<String, HashMap<String, String>>::new();
+    for index in 0..source_zip.len() {
+        let mut entry = source_zip.by_index(index).map_err(|error| error.to_string())?;
+        let name = entry.name().to_owned();
+        if !name.starts_with("xl/worksheets/") || !name.ends_with(".xml") { continue; }
+        let mut xml = String::new();
+        entry.read_to_string(&mut xml).map_err(|error| error.to_string())?;
+        let formulas = cell_re.captures_iter(&xml).filter_map(|cell| {
+            let formula = formula_with_attrs_re.captures_iter(&cell[0]).find(|formula| {
+                formula.get(1).or_else(|| formula.get(2)).is_some_and(|attributes| attributes.as_str().contains("t=\"array\""))
+            })?;
+            Some((cell[1].to_owned(), formula.get(0)?.as_str().to_owned()))
+        }).collect::<HashMap<_, _>>();
+        if !formulas.is_empty() { arrays.insert(name, formulas); }
+    }
+    if arrays.is_empty() { return Ok(()); }
+    let mut candidate_zip = ZipArchive::new(File::open(candidate).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
+    let patched = candidate.with_extension("array-preserved.xlsx");
+    let output = File::create(&patched).map_err(|error| error.to_string())?;
+    let mut writer = ZipWriter::new(output);
+    for index in 0..candidate_zip.len() {
+        let mut entry = candidate_zip.by_index(index).map_err(|error| error.to_string())?;
+        let name = entry.name().to_owned();
+        let is_dir = entry.is_dir();
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).map_err(|error| error.to_string())?;
+        if let Some(formulas) = arrays.get(&name) {
+            let xml = String::from_utf8(bytes).map_err(|error| error.to_string())?;
+            let xml = cell_re.replace_all(&xml, |cell: &regex::Captures<'_>| {
+                let Some(formula) = formulas.get(&cell[1]) else { return cell[0].to_owned(); };
+                formula_re.replace(&cell[0], formula.as_str()).into_owned()
+            });
+            bytes = xml.into_owned().into_bytes();
+        }
+        let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        if is_dir { writer.add_directory(name, options).map_err(|error| error.to_string())?; }
+        else { writer.start_file(name, options).map_err(|error| error.to_string())?; writer.write_all(&bytes).map_err(|error| error.to_string())?; }
+    }
+    writer.finish().map_err(|error| error.to_string())?;
+    fs::remove_file(candidate).map_err(|error| error.to_string())?;
+    fs::rename(patched, candidate).map_err(|error| error.to_string())?;
+    Ok(())
+}
 fn write_checked(book: &xlsx::structs::Spreadsheet, file: &Path, expected_hash: &str) -> Result<(), String> {
+    write_checked_inner(book, file, expected_hash, false)
+}
+fn write_checked_secured(book: &xlsx::structs::Spreadsheet, file: &Path, expected_hash: &str) -> Result<(), String> {
+    write_checked_inner(book, file, expected_hash, true)
+}
+fn write_checked_inner(book: &xlsx::structs::Spreadsheet, file: &Path, expected_hash: &str, preserve_arrays: bool) -> Result<(), String> {
     let zone = zone_identifier(file)?;
     let temp = file.with_extension(format!("{}.tmp.xlsx", Uuid::new_v4()));
     if let Err(error) = xlsx::writer::xlsx::write(book, &temp) { let _ = fs::remove_file(&temp); return Err(error.to_string()); }
+    if preserve_arrays { if let Err(error) = preserve_array_formulas(file, &temp) { let _ = fs::remove_file(&temp); return Err(error); } }
     #[cfg(windows)]
     if let Some(zone) = zone { if let Err(error) = fs::write(PathBuf::from(format!("{}:Zone.Identifier", temp.display())), zone) { let _ = fs::remove_file(&temp); return Err(format!("Could not preserve workbook security provenance: {error}")); } }
     let candidate_file = match OpenOptions::new().write(true).open(&temp) { Ok(file) => file, Err(error) => { let _ = fs::remove_file(&temp); return Err(format!("Could not reopen the temporary workbook for durable save: {error}")); } };
@@ -2465,6 +2998,7 @@ pub fn export_translation(file: &str, encoded: &str, sheets: &Value) -> Result<S
     let _ = fs::remove_file(temp);
     result
 }
+pub fn export_secured(file: &str, encoded: &str, sheets: &Value) -> Result<String, String> { export_translation(file, encoded, sheets) }
 pub fn create(
     state: &State,
     kind: &str,
@@ -2502,14 +3036,15 @@ pub fn create(
                 .iter()
                 .map(|(key, value)| (key.clone(), value.as_str().unwrap_or("").into()))
                 .collect(),
-            revision,
+            revision.clone(),
         ),
     );
-    let row_locators: Map<String, Value> = if kind == "signature" || kind == "translation" { sheets.iter().flat_map(|sheet| sheet.get("rows").and_then(Value::as_array).into_iter().flatten().enumerate().map(|(index, row)| (string(row, "id"), json!(index + 2)))).collect() } else { Map::new() };
-    Ok(json!({"file":file,"sourceMap":source,"rowLocators":row_locators}))
+    let row_locators: Map<String, Value> = if kind == "signature" || kind == "translation" || kind == "secured" { sheets.iter().flat_map(|sheet| sheet.get("rows").and_then(Value::as_array).into_iter().flatten().enumerate().map(|(index, row)| (string(row, "id"), json!(index + 2)))).collect() } else { Map::new() };
+    Ok(json!({"file":file,"sourceMap":source,"rowLocators":row_locators,"revision":revision}))
 }
 fn register_columns(sheet: &Worksheet, kind: &str, settings: &Value) -> Option<(u32, Vec<usize>, Vec<(String, Option<usize>)>)> {
-    for (row, values) in indexed_rows(sheet) {
+    let all = if kind == "secured" { secured_indexed_rows(sheet) } else { indexed_rows(sheet) };
+    for (row, values) in all {
         let Some(columns) = matching_register(kind, &values, settings) else { continue };
         let custom_columns = custom(settings).into_iter().map(|(id, name)| (id, values.iter().position(|value| normalize(value) == normalize(&name)))).collect();
         return Some((row, columns, custom_columns));
@@ -2517,13 +3052,80 @@ fn register_columns(sheet: &Worksheet, kind: &str, settings: &Value) -> Option<(
     None
 }
 fn signature_occupied(sheet: &Worksheet, row: u32, columns: &[usize], custom_columns: &[(String, Option<usize>)]) -> bool {
+    if columns.len() == B_KEYS.len() {
+        return columns.iter().skip(1).any(|column| *column != usize::MAX && has_cell_content(sheet, *column, row))
+            || custom_columns.iter().any(|(_, column)| column.is_some_and(|column| has_cell_content(sheet, column, row)));
+    }
     columns.iter().skip(1).any(|column| has_business_value(sheet, *column, row))
         || custom_columns.iter().any(|(_, column)| column.is_some_and(|column| has_business_value(sheet, column, row)))
 }
 fn signature_slot_occupied(sheet: &Worksheet, row: u32, number_column: usize) -> bool {
     (0..sheet.get_highest_column().min(220) as usize).any(|column| column != number_column && has_business_value(sheet, column, row))
 }
-fn register_write_record(sheet: &mut Worksheet, kind: &str, row: u32, row_end: u32, record: &Value, columns: &[usize], custom_columns: &[(String, Option<usize>)]) {
+fn style_register_row(sheet: &mut Worksheet, row: u32, row_end: u32, columns: &[usize], custom_columns: &[(String, Option<usize>)], keys: &[&str], kind: &str) {
+    for (index, key) in keys.iter().enumerate() {
+        let Some(&column) = columns.get(index).filter(|column| **column != usize::MAX) else { continue };
+        for target in row..=row_end {
+            let style = sheet.get_style_mut((column as u32 + 1, target));
+            style.get_font_mut().set_name("Times New Roman").set_size(14.0);
+            let alignment = style.get_alignment_mut();
+            alignment.set_horizontal(if *key == "person" || kind == "secured" && *key == "property" { HorizontalAlignmentValues::Left } else { HorizontalAlignmentValues::Center });
+            alignment.set_vertical(VerticalAlignmentValues::Center);
+            alignment.set_wrap_text(true);
+        }
+    }
+    for (_, column) in custom_columns {
+        let Some(column) = column else { continue };
+        for target in row..=row_end {
+            let style = sheet.get_style_mut((*column as u32 + 1, target));
+            style.get_font_mut().set_name("Times New Roman").set_size(14.0);
+            let alignment = style.get_alignment_mut();
+            alignment.set_horizontal(HorizontalAlignmentValues::Center);
+            alignment.set_vertical(VerticalAlignmentValues::Center);
+            alignment.set_wrap_text(true);
+        }
+    }
+}
+fn register_write_record(sheet: &mut Worksheet, kind: &str, row: u32, row_end: u32, record: &Value, columns: &[usize], custom_columns: &[(String, Option<usize>)]) -> bool {
+    if kind == "secured" {
+        style_register_row(sheet, row, row_end, columns, custom_columns, &B_KEYS, kind);
+        let touched = record.get("touched").and_then(Value::as_bool).unwrap_or(false);
+        if !touched { return false; }
+        let mut formula_replaced = false;
+        for (index, key) in B_KEYS.iter().enumerate() {
+            let column = columns[index];
+            if column == usize::MAX { continue; }
+            let col = column as u32 + 1;
+            let raw = string(record, key);
+            let text = if ["person", "contractType", "notary", "property", "notes", "notes2"].contains(key) { raw.to_uppercase() } else { raw };
+            if matches!(*key, "fee" | "remuneration") && sheet.get_cell((col, row)).is_some_and(|cell| !cell.get_formula().is_empty()) {
+                if cell(sheet, col, row) == text { continue; }
+                formula_replaced = true;
+            }
+            if *key == "date" {
+                write_register_date(sheet, col, row, &text);
+            } else if *key == "number" {
+                set_cell(sheet, col, row, &text, true);
+                sheet.get_style_mut((col, row)).get_number_format_mut().set_format_code("0");
+            } else {
+                let numeric = matches!(*key, "fee" | "remuneration") && !text.is_empty();
+                if sheet.get_cell((col, row)).is_none_or(|cell| cell.get_formula().is_empty()) || matches!(*key, "fee" | "remuneration") {
+                    if cell(sheet, col, row) != text { set_cell(sheet, col, row, &text, numeric); }
+                }
+                if matches!(*key, "fee" | "remuneration") && numeric { sheet.get_style_mut((col, row)).get_number_format_mut().set_format_code("#,##0"); }
+            }
+        }
+        for (id, column) in custom_columns {
+            if let Some(column) = column {
+                let col = *column as u32 + 1;
+                let value = string(record, &format!("custom:{id}")).to_uppercase();
+                if cell(sheet, col, row) != value { set_cell(sheet, col, row, &value, false); }
+            }
+        }
+        let lines = B_KEYS.iter().enumerate().filter(|(index, _)| columns[*index] != usize::MAX).map(|(_, key)| string(record, key).lines().count()).max().unwrap_or(1).max(1);
+        sheet.get_row_dimension_mut(&row).set_height((lines as f64 * 20.0 + 8.0).clamp(28.0, 300.0));
+        return formula_replaced;
+    }
     let keys: &[&str] = if kind == "translation" { &T_KEYS } else { &S_KEYS };
     if kind == "signature" { for target_row in row..=row_end { sheet.get_style_mut((columns[0] as u32 + 1, target_row)).get_font_mut().set_size(14.0); } }
     for (index, key) in keys.iter().enumerate().skip(1) {
@@ -2547,6 +3149,8 @@ fn register_write_record(sheet: &mut Worksheet, kind: &str, row: u32, row_end: u
             if sheet.get_cell((*column as u32 + 1, row)).is_none_or(|cell| cell.get_formula().is_empty()) && cell(sheet, *column as u32 + 1, row) != value { set_cell(sheet, *column as u32 + 1, row, &value, false); }
         }
     }
+    style_register_row(sheet, row, row_end, columns, custom_columns, keys, kind);
+    false
 }
 const DUPLICATE_STT_FORMAT_MARKER: &str = "N(\"B6H_DUPLICATE_STT\")=0";
 fn apply_translation_excel_rules(sheet: &mut Worksheet, number_column: u32, header_row: u32, last_column: u32) {
@@ -2614,7 +3218,197 @@ fn apply_translation_rules_to_sheets(book: &mut xlsx::structs::Spreadsheet, shee
         }
     }
 }
+fn apply_secured_rules_to_sheets(book: &mut xlsx::structs::Spreadsheet, sheets: &[Value], settings: &Value) {
+    for register in sheets {
+        let name = string(register, "name");
+        let Some((header_row, columns, custom_columns)) = book.get_sheet_by_name(&name).and_then(|sheet| register_columns(sheet, "secured", settings)) else { continue };
+        let last_column = columns.iter().copied().filter(|column| *column != usize::MAX).chain(custom_columns.iter().filter_map(|(_, column)| *column)).max().unwrap_or(0) as u32 + 1;
+        let Some(sheet) = book.get_sheet_by_name_mut(&name) else { continue };
+        let mut rules = sheet.get_conditional_formatting_collection().to_vec();
+        for conditional in &mut rules { conditional.get_conditional_collection_mut().retain(|rule| rule.get_formula().is_none_or(|formula| formula.get_address_str() != DUPLICATE_STT_FORMAT_MARKER)); }
+        rules.retain(|conditional| !conditional.get_conditional_collection().is_empty());
+        sheet.set_conditional_formatting_collection(rules);
+        let mut duplicate_rows = HashMap::<u32, Vec<u32>>::new();
+        for (row, values) in secured_indexed_rows(sheet).into_iter().filter(|(row, _)| *row > header_row) {
+            if merged_span(sheet, columns[0] as u32 + 1, row).is_some_and(|(_, start, _, _)| start != row) || !signature_occupied(sheet, row, &columns, &custom_columns) { continue; }
+            if let Some(number) = secured_number(values.get(columns[0]).map(String::as_str).unwrap_or("")) { duplicate_rows.entry(number).or_default().push(row); }
+        }
+        let ranges = duplicate_rows.values().filter(|rows| rows.len() > 1).flat_map(|rows| rows.iter().map(|row| format!("A{row}:{}{row}", xlsx::helper::coordinate::string_from_column_index(&last_column)))).collect::<Vec<_>>();
+        if ranges.is_empty() { continue; }
+        let mut conditional = xlsx::ConditionalFormatting::default();
+        conditional.get_sequence_of_references_mut().set_sqref(ranges.join(" "));
+        let mut style = xlsx::Style::default(); style.set_background_color_solid(xlsx::Color::COLOR_YELLOW);
+        let mut formula = xlsx::Formula::default(); formula.set_string_value(DUPLICATE_STT_FORMAT_MARKER);
+        let mut rule = xlsx::ConditionalFormattingRule::default(); rule.set_type(xlsx::ConditionalFormatValues::Expression).set_formula(formula).set_style(style);
+        conditional.add_conditional_collection(rule);
+        sheet.add_conditional_formatting_collection(conditional);
+    }
+}
+fn save_secured_register_inner(state: &State, input: &Value, settings: &Value) -> Result<Value, (String, String)> {
+    let file = string(input, "file");
+    let path = fs::canonicalize(valid_file(&file).map_err(|e| ("invalid".into(), e))?).map_err(|e| ("stale".into(), format!("The imported workbook is no longer available: {e}")))?;
+    let sheets = input.get("sheets").and_then(Value::as_array).ok_or_else(|| ("invalid".into(), "Invalid register sheets".into()))?;
+    let source = input.get("sourceMap").and_then(Value::as_object).ok_or_else(|| ("invalid".into(), "Invalid source map".into()))?;
+    let expected = state.imported.lock().map_err(|e| ("io".into(), e.to_string()))?.get(&path).cloned().ok_or_else(|| ("stale".into(), "Refresh the workbook before saving.".into()))?;
+    let given: HashMap<String, String> = source.iter().filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_string()))).collect();
+    if expected.0 != "secured" || expected.1 != given { return Err(("stale".into(), "Refresh the workbook before saving.".into())); }
+    let _file_lock = lock_signature_workbook(&path).map_err(|e| ("io".into(), e))?;
+    if workbook_hash(&path).map_err(|e| ("io".into(), e))? != expected.2 { return Err(("stale".into(), "The workbook changed outside B6H. Refresh it before saving.".into())); }
+    let mut book = load_secured(&path).map_err(|e| ("io".into(), e))?;
+    let originals: HashSet<&str> = given.values().map(String::as_str).collect();
+    let protected: HashSet<String> = book.get_sheet_collection().iter().filter(|sheet| !originals.contains(sheet.get_name())).map(|sheet| sheet.get_name().to_lowercase()).collect();
+    if sheets.iter().any(|sheet| protected.contains(&string(sheet, "name").to_lowercase())) { return Err(("invalid".into(), "A sheet name conflicts with an unrelated sheet in the workbook.".into())); }
+
+    let mut all_locators = Map::new();
+    let mut all_locator_ends = Map::new();
+    let mut formula_replaced = false;
+    let mut new_sheets = Vec::new();
+    let removed: Vec<String> = given.iter().filter(|(id, _)| !sheets.iter().any(|sheet| string(sheet, "id") == **id)).map(|(_, name)| name.clone()).collect();
+    for sheet_value in sheets {
+        let id = string(sheet_value, "id");
+        let name = string(sheet_value, "name");
+        let Some(old_name) = given.get(&id) else { new_sheets.push(sheet_value.clone()); continue };
+        let sheet = book.get_sheet_by_name_mut(old_name).ok_or_else(|| ("stale".into(), "A register sheet changed. Refresh the workbook before saving.".into()))?;
+        if old_name != &name { sheet.set_name(&name); }
+        let (header_row, columns, custom_columns) = register_columns(sheet, "secured", settings).ok_or_else(|| ("stale".into(), "The register layout changed. Refresh the workbook before saving.".into()))?;
+        let records = sheet_value.get("rows").and_then(Value::as_array).ok_or_else(|| ("invalid".into(), "Invalid register rows".into()))?;
+        if records.len() > 100_000 { return Err(("invalid".into(), "The workbook row capacity was exceeded.".into())); }
+
+        let all_rows = secured_indexed_rows(sheet);
+        let mut business_rows = HashSet::new();
+        let mut empty_slots = HashMap::<u32, Vec<u32>>::new();
+        let mut last_register_row = header_row;
+        for (row, values) in &all_rows {
+            if *row <= header_row { continue; }
+            if merged_span(sheet, columns[0] as u32 + 1, *row).is_some_and(|(_, start, _, _)| start != *row) { continue; }
+            let number = secured_number(values.get(columns[0]).map(String::as_str).unwrap_or(""));
+            let occupied = signature_occupied(sheet, *row, &columns, &custom_columns);
+            if occupied { business_rows.insert(*row); }
+            if number.is_some() || occupied { last_register_row = last_register_row.max(*row); }
+            if !occupied { if let Some(number) = number { empty_slots.entry(number).or_default().push(*row); } }
+        }
+
+        let mut records_by_row = HashMap::<u32, &Value>::new();
+        for record in records {
+            if record.get("reconcileFromRow").is_some() { return Err(("invalid".into(), "Translation reconciliation data is not valid for Secured Transactions.".into())); }
+            let Some(value) = record.get("workbookRow") else { continue };
+            let row = value.as_u64().and_then(|value| u32::try_from(value).ok()).ok_or_else(|| ("invalid".into(), "Invalid workbook row locator.".into()))?;
+            let row_end = record.get("workbookRowEnd").and_then(Value::as_u64).and_then(|value| u32::try_from(value).ok()).unwrap_or(row);
+            if row <= header_row || row > 100_500 || row_end < row || row_end > 100_500
+                || merged_span(sheet, columns[0] as u32 + 1, row).map(|(_, _, _, end)| end).unwrap_or(row) != row_end
+                || !business_rows.contains(&row) || records_by_row.insert(row, record).is_some()
+            { return Err(("stale".into(), "A Secured Transactions row changed. Refresh the workbook before saving.".into())); }
+        }
+
+        let submitted_rows: HashSet<u32> = records_by_row.keys().copied().collect();
+        let mut deleted_slots = HashMap::<u32, Vec<u32>>::new();
+        for row in business_rows.difference(&submitted_rows) {
+            let end = merged_span(sheet, columns[0] as u32 + 1, *row).map(|(_, _, _, end)| end).unwrap_or(*row);
+            let has_preserved_formula = (*row..=end).any(|target| columns.iter().skip(1).filter(|column| **column != usize::MAX)
+                .any(|column| sheet.get_cell((*column as u32 + 1, target)).is_some_and(|cell| !cell.get_formula().is_empty())))
+                || custom_columns.iter().any(|(_, column)| column.is_some_and(|column| (*row..=end)
+                    .any(|target| sheet.get_cell((column as u32 + 1, target)).is_some_and(|cell| !cell.get_formula().is_empty()))));
+            if !has_preserved_formula {
+                if let Some(number) = secured_number(&cell(sheet, columns[0] as u32 + 1, *row)) { deleted_slots.entry(number).or_default().push(*row); }
+            }
+        }
+        for slots in empty_slots.values_mut().chain(deleted_slots.values_mut()) { slots.sort_unstable_by(|left, right| right.cmp(left)); }
+        let mut final_numbers = HashMap::<u32, u32>::new();
+        for (row, record) in &records_by_row {
+            let touched = record.get("touched").and_then(Value::as_bool).unwrap_or(false);
+            let number = if touched { secured_number(&string(record, "number")) } else { secured_number(&cell(sheet, columns[0] as u32 + 1, *row)) };
+            if touched && number.is_none() { return Err(("invalid".into(), "Enter a supported positive whole-number STT.".into())); }
+            if let Some(number) = number { final_numbers.insert(*row, number); }
+        }
+        let mut number_owners = HashMap::<u32, Vec<u32>>::new();
+        for (row, number) in &final_numbers { number_owners.entry(*number).or_default().push(*row); }
+
+        let mut row_contents = HashSet::new();
+        for cell in sheet.get_cell_collection() {
+            if !cell.get_value().to_string().trim().is_empty() || !cell.get_formula().is_empty() {
+                row_contents.insert(*cell.get_coordinate().get_row_num());
+            }
+        }
+        for row in business_rows.difference(&submitted_rows) {
+            let end = merged_span(sheet, columns[0] as u32 + 1, *row).map(|(_, _, _, end)| end).unwrap_or(*row);
+            for target in *row..=end {
+                for column in columns.iter().skip(1).filter(|column| **column != usize::MAX) { clear_business_cell(sheet, *column as u32 + 1, target); }
+                for (_, column) in &custom_columns { if let Some(column) = column { clear_business_cell(sheet, *column as u32 + 1, target); } }
+            }
+        }
+
+        for record in records {
+            let id = string(record, "id");
+            let touched = record.get("touched").and_then(Value::as_bool).unwrap_or(false);
+            let target_number = secured_number(&string(record, "number"));
+            let (row, row_end) = if let Some(row) = record.get("workbookRow").and_then(Value::as_u64).and_then(|value| u32::try_from(value).ok()) {
+                let end = record.get("workbookRowEnd").and_then(Value::as_u64).and_then(|value| u32::try_from(value).ok()).unwrap_or(row);
+                let original_number = secured_number(&cell(sheet, columns[0] as u32 + 1, row));
+                if touched && target_number != original_number {
+                    if let Some(number) = target_number {
+                        if let Some(conflict_row) = number_owners.get(&number).and_then(|rows| rows.iter().copied().find(|other| *other != row))
+                            .filter(|_| record.get("duplicateConfirmed").and_then(Value::as_bool) != Some(true))
+                        { return Err(("duplicate".into(), format!("{id}|{number}|{conflict_row}"))); }
+                    }
+                }
+                (row, end)
+            } else {
+                let number = target_number.ok_or_else(|| ("invalid".into(), "Enter a supported positive whole-number STT.".into()))?;
+                let conflict_row = number_owners.get(&number).and_then(|rows| rows.first().copied());
+                if let Some(conflict_row) = conflict_row.filter(|_| record.get("duplicateConfirmed").and_then(Value::as_bool) != Some(true)) {
+                    return Err(("duplicate".into(), format!("{id}|{number}|{conflict_row}")));
+                }
+                let row = empty_slots.get_mut(&number).and_then(|slots| slots.pop())
+                    .or_else(|| deleted_slots.get_mut(&number).and_then(|slots| slots.pop()))
+                    .unwrap_or_else(|| {
+                        let mut candidate = last_register_row.saturating_add(1);
+                        while candidate <= 100_500 {
+                            if row_contents.contains(&candidate) { candidate += 1; continue; }
+                            let merged_end = columns.iter().filter(|column| **column != usize::MAX)
+                                .filter_map(|column| merged_span(sheet, *column as u32 + 1, candidate).map(|(_, _, _, end)| end)).max();
+                            if let Some(end) = merged_end { candidate = end.saturating_add(1); continue; }
+                            break;
+                        }
+                        candidate
+                    });
+                if row > 100_500 { return Err(("invalid".into(), "The workbook row capacity was exceeded.".into())); }
+                row_contents.insert(row);
+                last_register_row = last_register_row.max(row);
+                number_owners.entry(number).or_default().push(row);
+                final_numbers.insert(row, number);
+                (row, merged_span(sheet, columns[0] as u32 + 1, row).map(|(_, _, _, end)| end).unwrap_or(row))
+            };
+            if !touched && target_number.is_none() {
+                all_locators.insert(id.clone(), json!(row));
+                all_locator_ends.insert(id, json!(row_end));
+                continue;
+            }
+            formula_replaced |= register_write_record(sheet, "secured", row, row_end, record, &columns, &custom_columns);
+            all_locators.insert(id.clone(), json!(row));
+            all_locator_ends.insert(id, json!(row_end));
+        }
+    }
+    for name in removed { let _ = book.remove_sheet_by_name(&name); }
+    if !new_sheets.is_empty() {
+        append_register(&mut book, "secured", &new_sheets, settings, "VI").map_err(|e| ("invalid".into(), e))?;
+        for register in &new_sheets {
+            if let Some(records) = register.get("rows").and_then(Value::as_array) {
+                for (index, record) in records.iter().enumerate() {
+                    all_locators.insert(string(record, "id"), json!(index + 2));
+                    all_locator_ends.insert(string(record, "id"), json!(index + 2));
+                }
+            }
+        }
+    }
+    apply_secured_rules_to_sheets(&mut book, sheets, settings);
+    write_checked_secured(&book, &path, &expected.2).map_err(|e| if e.contains("changed outside") { ("stale".into(), e) } else { ("io".into(), e) })?;
+    let revision = workbook_hash(&path).map_err(|e| ("io".into(), e))?;
+    let updated_source: HashMap<String, String> = sheets.iter().map(|sheet| (string(sheet, "id"), string(sheet, "name"))).collect();
+    state.imported.lock().map_err(|e| ("io".into(), e.to_string()))?.insert(path, ("secured".into(), updated_source, revision.clone()));
+    Ok(json!({"status":"success","rowLocators":all_locators,"rowLocatorEnds":all_locator_ends,"formulaReplaced":formula_replaced,"revision":revision}))
+}
 fn save_register_inner(state: &State, input: &Value, settings: &Value, kind: &str) -> Result<Value, (String, String)> {
+    if kind == "secured" { return save_secured_register_inner(state, input, settings); }
     let file = string(input, "file");
     let path = fs::canonicalize(valid_file(&file).map_err(|e| ("invalid".into(), e))?).map_err(|e| ("stale".into(), format!("The imported workbook is no longer available: {e}")))?;
     let sheets = input.get("sheets").and_then(Value::as_array).ok_or_else(|| ("invalid".into(), "Invalid register sheets".into()))?;
@@ -2653,13 +3447,21 @@ fn save_register_inner(state: &State, input: &Value, settings: &Value, kind: &st
                 return Err(("invalid".into(), "Reconciliation requires the complete imported row set. Save or discard other Translation additions and deletions, then retry.".into()));
             }
         }
-        let mut counts = indexed_rows(sheet).iter().skip_while(|(row, _)| *row <= header_row).filter(|(row, _)| merged_span(sheet, columns[0] as u32 + 1, *row).is_none_or(|(_, start, _, _)| start == *row)).filter_map(|(row, values)| numeric_stt(values.get(columns[0]).map(String::as_str).unwrap_or("")).map(|number| (number, *row))).fold(HashMap::<u32, Vec<u32>>::new(), |mut map, (number, row)| { map.entry(number).or_default().push(row); map });
+        let all_rows = indexed_rows(sheet);
+        let mut last_register_row = all_rows.iter().skip_while(|(row, _)| *row <= header_row).filter(|(row, values)| register_number(kind, values.get(columns[0]).map(String::as_str).unwrap_or("")).is_some() || signature_occupied(sheet, *row, &columns, &custom_columns)).map(|(row, _)| *row).max().unwrap_or(header_row);
+        let mut counts = all_rows.iter().skip_while(|(row, _)| *row <= header_row).filter(|(row, _)| merged_span(sheet, columns[0] as u32 + 1, *row).is_none_or(|(_, start, _, _)| start == *row)).filter_map(|(row, values)| register_number(kind, values.get(columns[0]).map(String::as_str).unwrap_or("")).map(|number| (number, *row))).fold(HashMap::<u32, Vec<u32>>::new(), |mut map, (number, row)| { map.entry(number).or_default().push(row); map });
         let original_numbers: HashSet<u32> = counts.keys().copied().collect();
-        let mut row_locations: HashMap<String, (u32, u32)> = records.iter().filter_map(|record| {
-            let row = record.get("workbookRow")?.as_u64()? as u32;
-            let row_end = record.get("workbookRowEnd").and_then(Value::as_u64).map(|end| end as u32).unwrap_or(row);
-            Some((string(record, "id"), (row, row_end)))
-        }).collect();
+        let mut row_locations = HashMap::<String, (u32, u32)>::new();
+        for record in records {
+            let Some(value) = record.get("workbookRow") else { continue };
+            let row = value.as_u64().and_then(|value| u32::try_from(value).ok()).ok_or_else(|| ("invalid".into(), "Invalid workbook row locator.".into()))?;
+            let row_end = match record.get("workbookRowEnd") {
+                Some(value) => value.as_u64().and_then(|value| u32::try_from(value).ok()).ok_or_else(|| ("invalid".into(), "Invalid workbook row locator.".into()))?,
+                None => row,
+            };
+            if row == 0 || row > 100_500 || row_end < row || row_end > 100_500 { return Err(("invalid".into(), "Invalid workbook row locator.".into())); }
+            row_locations.insert(string(record, "id"), (row, row_end));
+        }
         let mut reconciled_sources: Vec<(String, u32)> = Vec::new();
         let requested_rows: HashSet<u32> = row_locations.values().map(|(row, _)| *row).collect();
         let pending_removed_numbers: HashSet<u32> = counts.iter().filter_map(|(number, rows)| {
@@ -2670,7 +3472,7 @@ fn save_register_inner(state: &State, input: &Value, settings: &Value, kind: &st
         let mut used_rows = HashSet::new();
         if kind == "translation" {
             let reconciled_rows: HashSet<u32> = records.iter().filter_map(|record| record.get("reconcileFromRow").and_then(Value::as_u64).map(|row| row as u32)).collect();
-            for (row, values) in indexed_rows(sheet).iter().skip_while(|(row, _)| *row <= header_row) {
+            for (row, values) in all_rows.iter().skip_while(|(row, _)| *row <= header_row) {
                 if merged_span(sheet, columns[0] as u32 + 1, *row).is_some_and(|(_, start, _, _)| start != *row) { continue; }
                 let number = values.get(columns[0]).map(String::as_str).unwrap_or("");
                 if number.trim().is_empty() && signature_occupied(sheet, *row, &columns, &custom_columns) && !reconciled_rows.contains(row) {
@@ -2694,7 +3496,7 @@ fn save_register_inner(state: &State, input: &Value, settings: &Value, kind: &st
                 }
                 reconciled_sources.push((string(record, "id"), source_row));
             }
-            let number = numeric_stt(&string(record, "number")).ok_or_else(|| {
+            let number = register_number(kind, &string(record, "number")).ok_or_else(|| {
                 if let Some((row, _)) = row_locations.get(&string(record, "id")) {
                     if kind == "translation" {
                         ("missing_stt".into(), format!("{}|{}|{}", id, name, row))
@@ -2706,18 +3508,20 @@ fn save_register_inner(state: &State, input: &Value, settings: &Value, kind: &st
                 }
             })?;
             if let Some((row, row_end)) = row_locations.get(&string(record, "id")).copied() {
-                if numeric_stt(&cell(sheet, columns[0] as u32 + 1, row)) != Some(number) { return Err(("stale".into(), "A register row changed. Refresh the workbook before saving.".into())); }
+                let stored_number = register_number(kind, &cell(sheet, columns[0] as u32 + 1, row));
+                if stored_number != Some(number) { return Err(("stale".into(), "A register row changed. Refresh the workbook before saving.".into())); }
                 if row_end < row || merged_span(sheet, columns[0] as u32 + 1, row).map(|(_, _, _, end)| end).unwrap_or(row) != row_end { return Err(("stale".into(), "A register row changed. Refresh the workbook before saving.".into())); }
                 if (row..=row_end).any(|target| !used_rows.insert(target)) { return Err(("stale".into(), "A register row is assigned more than once. Refresh the workbook before saving.".into())); }
                 targets.push((record, row, row_end, number));
             } else {
                 let previous_duplicate = (record.get("duplicateConfirmed").and_then(Value::as_bool) == Some(true)).then(|| records[..record_index].iter().rev().find_map(|previous| {
-                    (numeric_stt(&string(previous, "number")) == Some(number)).then(|| row_locations.get(&string(previous, "id")).copied()).flatten()
+                    (register_number(kind, &string(previous, "number")) == Some(number)).then(|| row_locations.get(&string(previous, "id")).copied()).flatten()
                 })).flatten();
                 if let Some((_, previous_end)) = previous_duplicate {
                     let row = previous_end.saturating_add(1);
                     if row > 100_500 { return Err(("invalid".into(), "The workbook row capacity was exceeded.".into())); }
                     sheet.insert_new_row(&row, &1);
+                    if last_register_row >= row { last_register_row += 1; }
                     for (_, start, end, _) in targets.iter_mut() { if *start >= row { *start += 1; } if *end >= row { *end += 1; } }
                     used_rows = used_rows.iter().map(|existing_row| if *existing_row >= row { *existing_row + 1 } else { *existing_row }).collect();
                     for (start, end) in row_locations.values_mut() { if *start >= row { *start += 1; } if *end >= row { *end += 1; } }
@@ -2742,14 +3546,13 @@ fn save_register_inner(state: &State, input: &Value, settings: &Value, kind: &st
                 }
                 let row = if duplicate || empty_slot.is_none() {
                     let next_group_row = if duplicate { None } else { counts.iter().filter(|(existing_number, _)| **existing_number > number).flat_map(|(_, rows)| rows.iter().copied()).min() };
-                    let indexed = indexed_rows(sheet);
-                    let last_register_row = indexed.iter().skip_while(|(row, _)| *row <= header_row).filter(|(row, values)| numeric_stt(values.get(columns[0]).map(String::as_str).unwrap_or("")).is_some() || signature_occupied(sheet, *row, &columns, &custom_columns)).map(|(row, _)| *row).max().unwrap_or(header_row);
                     let row = next_group_row.unwrap_or_else(|| last_register_row.saturating_add(1));
                     if row > 100_500 { return Err(("invalid".into(), "The workbook row capacity was exceeded.".into())); }
                     let style_row = if next_group_row.is_some() { row + 1 } else if last_register_row > header_row { last_register_row } else { header_row + 1 };
                     let last_col = sheet.get_highest_column().max(columns.iter().max().copied().unwrap_or(0) as u32 + 1);
                     if next_group_row.is_some() {
                         sheet.insert_new_row(&row, &1);
+                        if last_register_row >= row { last_register_row += 1; }
                         for (_, start, end, _) in targets.iter_mut() { if *start >= row { *start += 1; } if *end >= row { *end += 1; } }
                         used_rows = used_rows.iter().map(|existing_row| if *existing_row >= row { *existing_row + 1 } else { *existing_row }).collect();
                         for (start, end) in row_locations.values_mut() { if *start >= row { *start += 1; } if *end >= row { *end += 1; } }
@@ -2758,6 +3561,7 @@ fn save_register_inner(state: &State, input: &Value, settings: &Value, kind: &st
                     }
                     sheet.copy_row_styling(&style_row, &row, Some(&1), Some(&last_col));
                     write_signature_stt(sheet, columns[0] as u32 + 1, row, number);
+                    last_register_row = last_register_row.max(row);
                     counts.entry(number).or_default().push(row);
                     row
                 } else { empty_slot.unwrap() };
@@ -2825,7 +3629,7 @@ fn save_register_inner(state: &State, input: &Value, settings: &Value, kind: &st
             for column in columns.iter().skip(1) { clear_business_cell(sheet, *column as u32 + 1, source_row); }
             for (_, column) in &custom_columns { if let Some(column) = column { clear_business_cell(sheet, *column as u32 + 1, source_row); } }
         }
-        let allocation_max = indexed_rows(sheet).iter().skip_while(|(row, _)| *row <= header_row).filter_map(|(_, values)| numeric_stt(values.get(columns[0]).map(String::as_str).unwrap_or(""))).max().unwrap_or(0);
+        let allocation_max = counts.keys().copied().max().unwrap_or(0);
         allocation_maxes.insert(id, json!(allocation_max));
     }
     for name in removed { let _ = book.remove_sheet_by_name(&name); }
@@ -2834,14 +3638,18 @@ fn save_register_inner(state: &State, input: &Value, settings: &Value, kind: &st
     write_checked(&book, &path, &expected.2).map_err(|e| if e.contains("changed outside") { ("stale".into(), e) } else { ("io".into(), e) })?;
     let revision = workbook_hash(&path).map_err(|e| ("io".into(), e))?;
     let updated_source: HashMap<String, String> = sheets.iter().map(|sheet| (string(sheet, "id"), string(sheet, "name"))).collect();
-    state.imported.lock().map_err(|e| ("io".into(), e.to_string()))?.insert(path, (kind.into(), updated_source, revision));
-    Ok(json!({"status":"success","rowLocators":all_locators,"rowLocatorEnds":all_locator_ends,"allocationMaxes":allocation_maxes}))
+    state.imported.lock().map_err(|e| ("io".into(), e.to_string()))?.insert(path, (kind.into(), updated_source, revision.clone()));
+    Ok(json!({"status":"success","rowLocators":all_locators,"rowLocatorEnds":all_locator_ends,"allocationMaxes":allocation_maxes,"revision":revision}))
 }
 pub fn save_signature(state: &State, input: &Value, settings: &Value) -> Value {
     save_register(state, input, settings, "signature")
 }
 pub fn save_translation(state: &State, input: &Value, settings: &Value) -> Value {
     save_register(state, input, settings, "translation")
+}
+pub fn save_secured(state: &State, input: &Value, settings: &Value) -> Value {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| save_register(state, input, settings, "secured")))
+        .unwrap_or_else(|_| json!({"status":"io","errorCode":"securedSaveStatusUnknown","message":"The save stopped unexpectedly; refresh the workbook to check whether the changes were written."}))
 }
 fn save_register(state: &State, input: &Value, settings: &Value, kind: &str) -> Value {
     match save_register_inner(state, input, settings, kind) {
@@ -2858,7 +3666,7 @@ fn save_register(state: &State, input: &Value, settings: &Value, kind: &str) -> 
             json!({"status":"missing_stt","sheetId":fields.next().unwrap_or_default(),"sheetName":fields.next().unwrap_or_default(),"row":fields.next().and_then(|row| row.parse::<u32>().ok()),"message":"This Translation row contains business data but has no STT. Verify its ownership before reconciling."})
         }
         Err((status, message)) => {
-            let error_code = if status == "io" { save_error_code(&message) } else if status == "stale" { "signatureWorkbookStale" } else { "signatureSttInvalid" };
+            let error_code = if status == "io" { save_error_code(&message) } else if status == "stale" { "signatureWorkbookStale" } else if kind == "secured" && message.contains("Invalid workbook row locator") { "securedRowLocatorInvalid" } else if kind == "secured" && message.contains("coordinates outside Excel") { "securedDrawingInvalid" } else if kind == "secured" { "securedOperationFailed" } else { "signatureSttInvalid" };
             json!({"status":status,"message":message,"errorCode":error_code})
         }
     }

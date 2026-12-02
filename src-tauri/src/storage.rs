@@ -1446,6 +1446,7 @@ const DEFAULT_HOME_FAVORITES: &[&str] = &[
     "translation",
     "signature",
     "copies",
+    "secured",
     "word",
     "settings",
 ];
@@ -1806,6 +1807,7 @@ fn validate_labels(value: &Value, selector: Option<&str>) -> Result<(), String> 
     let mut ids = HashSet::new();
     let base = match selector {
         Some("translation") => "number date person document languages certifier copies fee notes",
+        Some("secured") => "number date person contractType notary fee remuneration property notes notes2",
         Some("copies") => "listDate number refNo customer description quantity unitPrice total",
         None => {
             "signatureHeaderNumber signatureHeaderDate signatureHeaderPerson signatureHeaderDocument signatureHeaderSigner signatureHeaderCount signatureHeaderFee signatureHeaderNotes number date person document certifier copies fee notes"
@@ -1863,7 +1865,7 @@ pub fn save_signature_settings(value: Value) -> Result<Value, String> {
     Ok(value)
 }
 pub fn selector_settings(selector: &str) -> Result<Value, String> {
-    if !["translation", "copies"].contains(&selector) {
+    if !["translation", "copies", "secured"].contains(&selector) {
         return Err("Invalid selector".into());
     }
     let mut value = read(&format!("{selector}-settings.json"))?;
@@ -1904,6 +1906,55 @@ pub fn save_translations(value: Value) -> Result<usize, String> {
     validate_translation_sheets(arr)?;
     write("translations.json", &value)?;
     Ok(arr.len())
+}
+pub fn signature_records() -> Result<Value, String> {
+    let path = file("signature-records.json")?;
+    if !path.exists() { return Ok(json!([])); }
+    let data: Value = serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let sheets = data.as_array().ok_or("Invalid signature records.")?;
+    validate_signature_records(sheets)?;
+    Ok(data)
+}
+pub fn save_signature_records(value: Value) -> Result<usize, String> {
+    let sheets = value.as_array().ok_or("Invalid signature records.")?;
+    validate_signature_records(sheets)?;
+    write("signature-records.json", &value)?;
+    Ok(sheets.len())
+}
+fn validate_signature_records(sheets: &[Value]) -> Result<(), String> {
+    if sheets.len() > 100 { return Err("Invalid signature records.".into()); }
+    let mut names = HashSet::new();
+    let mut ids = HashSet::new();
+    for sheet in sheets {
+        let name = sheet.get("name").and_then(Value::as_str).ok_or("Invalid signature sheet.")?;
+        let id = sheet.get("id").and_then(Value::as_str).ok_or("Invalid signature sheet.")?;
+        if name.trim().is_empty() || name.chars().count() > 31 || name.chars().any(|c| "\\/?*:[ ]".contains(c) && c != ' ') || !names.insert(name.to_lowercase()) || id.is_empty() || !ids.insert(id) { return Err("Invalid signature sheet name.".into()); }
+        let rows = sheet.get("rows").and_then(Value::as_array).ok_or("Invalid signature rows.")?;
+        if rows.len() > 100_000 { return Err("Invalid signature rows.".into()); }
+        let mut row_ids = HashSet::new();
+        for row in rows {
+            let id = row.get("id").and_then(Value::as_str).ok_or("Invalid signature row.")?;
+            if id.is_empty() || !row_ids.insert(id) { return Err("Invalid signature row id.".into()); }
+            for key in ["number", "date", "person", "document", "certifier", "copies", "fee", "notes"] {
+                if row.get(key).and_then(Value::as_str).is_none_or(|value| value.len() > 20_000) { return Err("Invalid signature row.".into()); }
+            }
+            if let Some(object) = row.as_object() {
+                for (key, value) in object.iter().filter(|(key, _)| key.starts_with("custom:")) {
+                    if uuid::Uuid::parse_str(&key[7..]).is_err() || value.as_str().is_none_or(|value| value.len() > 20_000) { return Err("Invalid signature custom field.".into()); }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+pub fn clear_signature_records() -> Result<bool, String> {
+    let path = file("signature-records.json")?;
+    if path.exists() {
+        let backup = path.with_extension("json.b6h-electron-backup");
+        if !backup.exists() { fs::copy(&path, &backup).map_err(|e| e.to_string())?; }
+        fs::remove_file(path).map_err(|e| e.to_string())?;
+    }
+    Ok(true)
 }
 fn validate_translation_sheets(arr: &[Value]) -> Result<(), String> {
     if arr.is_empty() || arr.len() > 100 {
@@ -1994,10 +2045,68 @@ pub fn clear_translations() -> Result<bool, String> {
     }
     Ok(true)
 }
+pub fn secured_sheets() -> Result<Value, String> {
+    let path = file("secured.json")?;
+    if !path.exists() { return Ok(json!([])); }
+    let data: Value = serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let sheets = data.as_array().ok_or("Invalid secured register sheets.")?;
+    validate_secured_sheets(sheets)?;
+    Ok(data)
+}
+pub fn save_secured_sheets(value: Value) -> Result<usize, String> {
+    let sheets = value.as_array().ok_or("Invalid secured register sheets.")?;
+    validate_secured_sheets(sheets)?;
+    write("secured.json", &value)?;
+    Ok(sheets.len())
+}
+fn validate_secured_sheets(sheets: &[Value]) -> Result<(), String> {
+    if sheets.len() > 100 { return Err("Invalid secured register sheets.".into()); }
+    let mut names = HashSet::new();
+    let mut ids = HashSet::new();
+    for sheet in sheets {
+        let name = sheet.get("name").and_then(Value::as_str).ok_or("Invalid secured sheet.")?;
+        let id = sheet.get("id").and_then(Value::as_str).ok_or("Invalid secured sheet.")?;
+        if name.trim().is_empty() || name.chars().count() > 31 || name.chars().any(|c| "\\/?*:[ ]".contains(c) && c != ' ') || !names.insert(name.to_lowercase()) || id.is_empty() || !ids.insert(id) { return Err("Invalid secured sheet name.".into()); }
+        let rows = sheet.get("rows").and_then(Value::as_array).ok_or("Invalid secured register rows.")?;
+        if rows.len() > 100_000 { return Err("Invalid secured register rows.".into()); }
+        let mut row_ids = HashSet::new();
+        for row in rows {
+            let id = row.get("id").and_then(Value::as_str).ok_or("Invalid secured register row.")?;
+            if id.is_empty() || !row_ids.insert(id) { return Err("Invalid secured register row.".into()); }
+            for key in ["number", "date", "person", "contractType", "notary", "fee", "remuneration", "property", "notes", "notes2"] {
+                if row.get(key).and_then(Value::as_str).is_none_or(|value| value.len() > 20_000) { return Err("Invalid secured register row.".into()); }
+            }
+            if let Some(object) = row.as_object() {
+                for (key, value) in object.iter().filter(|(key, _)| key.starts_with("custom:")) {
+                    if uuid::Uuid::parse_str(&key[7..]).is_err() || value.as_str().is_none_or(|value| value.len() > 20_000) { return Err("Invalid secured custom field.".into()); }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+pub fn clear_secured() -> Result<bool, String> {
+    let path = file("secured.json")?;
+    if path.exists() {
+        let backup = path.with_extension("json.b6h-electron-backup");
+        if !backup.exists() { fs::copy(&path, &backup).map_err(|e| e.to_string())?; }
+        fs::remove_file(path).map_err(|e| e.to_string())?;
+    }
+    Ok(true)
+}
 
 #[cfg(test)]
 mod home_favorites_tests {
     use super::*;
+
+    #[test]
+    fn secured_selector_settings_and_cache_validate_the_new_register_shape() {
+        assert!(validate_labels(&json!({"field:contractType":"Type","header:notes2":"Ghi chú 2"}), Some("secured")).is_ok());
+        assert!(validate_labels(&json!({"field:unknown":"bad"}), Some("secured")).is_err());
+        let row = json!({"id":"secured-row","number":"1","date":"2026-12-01","person":"NAME","contractType":"TYPE","notary":"NOTARY","fee":"","remuneration":"","property":"","notes":"","notes2":"","touched":true});
+        assert!(validate_secured_sheets(&[json!({"id":"secured-sheet","name":"THÁNG 6-26","rows":[row]})]).is_ok());
+        assert!(validate_secured_sheets(&[json!({"id":"secured-sheet","name":"THÁNG 6-26","rows":[{"id":"secured-row","number":1}]})]).is_err());
+    }
 
     #[test]
     fn first_read_migrates_legacy_settings_without_dropping_other_values() {

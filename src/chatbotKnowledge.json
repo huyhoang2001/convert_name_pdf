@@ -122,6 +122,26 @@
     }
   },
   {
+    "id": "secured",
+    "prompts": {
+      "EN": "How do I manage secured transactions?",
+      "VI": "Dùng sổ giao dịch bảo đảm thế nào?"
+    },
+    "terms": [
+      "secured transactions",
+      "secured transaction register",
+      "notarization register",
+      "giao dich bao dam",
+      "so giao dich bao dam",
+      "import secured transactions workbook",
+      "export secured register"
+    ],
+    "answer": {
+      "EN": "Open Secured transactions to manage the notarization ledger. You can add or edit records, search, and import or export monthly Excel workbooks.",
+      "VI": "Mở Giao dịch bảo đảm để quản lý sổ công chứng. Bạn có thể thêm hoặc sửa bản ghi, tìm kiếm, nhập hoặc xuất sổ Excel theo tháng."
+    }
+  },
+  {
     "id": "signature",
     "prompts": {
       "EN": "How do I manage signature records?",
@@ -359,7 +379,7 @@
       "ung dung lam duoc gi"
     ],
     "answer": {
-      "EN": "B6H includes Rename PDFs for verified copies of numbered PDFs, Count number for finding gaps in numbered files, Translation and Signature authentication registers, Copies records, Word document editing, and Settings for language, appearance, folders, and chat preferences. Tell me which feature you want to use.",
+      "EN": "B6H includes Rename PDFs for verified copies of numbered PDFs, Count number for finding gaps in numbered files, Translation, Signature authentication, Secured transactions registers, and Copies records, Word document editing, and Settings for language, appearance, folders, and chat preferences. Tell me which feature you want to use.",
       "VI": "B6H có Đổi tên PDF để tạo bản sao đã kiểm tra từ PDF đánh số, Đếm số để tìm số bị thiếu, sổ Dịch thuật và Chứng thực chữ ký, sổ Bản sao, trình soạn thảo Word và Cài đặt ngôn ngữ, giao diện, thư mục cùng tùy chọn trò chuyện. Hãy cho tôi biết bạn muốn dùng tính năng nào."
     }
   },

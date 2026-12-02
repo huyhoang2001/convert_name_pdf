@@ -18,6 +18,7 @@ test('chatbot routes verified workflows in both languages', () => {
   assert.equal(answerQuestion('PDF file not found', 'EN').faq, 'scan');
   assert.equal(answerQuestion('so con thieu', 'VI').faq, 'count');
   assert.equal(answerQuestion('How do I use the Translation register?', 'EN').faq, 'translation');
+  assert.equal(answerQuestion('How do I manage secured transactions?', 'EN').faq, 'secured');
   assert.match(answerQuestion('How do I use the Translation register?', 'EN').answer, /does not translate PDF contents/);
   assert.equal(answerQuestion('word f12', 'EN').faq, 'word-recent');
   assert.match(answerQuestion('How do I manage recent Word files?', 'VI').answer, /Ctrl\+F12/);

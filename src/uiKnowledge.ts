@@ -35,7 +35,7 @@ export function uiLocationAnswer(question: string, language: ChatLanguage, conte
   if (!/(where|find|location|button|menu|o dau|tim|cho nao|nut|how.*(save|print|export|import|open)|cach.*(luu|in|xuat|nhap|mo))/.test(text)) return null;
   const entries = relevantUiEntries(question, context);
   if (!entries.length) return null;
-  if ((!context || context.selector === 'home') && entries.length > 1 && /\b(save|luu)\b/.test(text) && !/(word|calendar|translation|signature|copies|settings|tai lieu|lich|dich thuat|chu ky|ban sao|cai dat)/.test(text)) {
+  if ((!context || context.selector === 'home') && entries.length > 1 && /\b(save|luu)\b/.test(text) && !/(word|calendar|translation|signature|copies|secured|settings|tai lieu|lich|dich thuat|chu ky|ban sao|giao dich bao dam|cai dat)/.test(text)) {
     return language === 'VI' ? 'Bạn muốn lưu ở Word, Lịch, sổ Excel hay Cài đặt?' : 'Which workspace are you saving in: Word, Calendar, an Excel register, or Settings?';
   }
   return entries.map(entry => `${entry.label[language]}: ${entry.path[language]} ${entry.action[language]}`).join('\n');

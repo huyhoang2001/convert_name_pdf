@@ -151,6 +151,7 @@ dependencies = [
  "keyring",
  "num-bigint",
  "num-traits",
+ "quick-xml 0.37.5",
  "regex",
  "reqwest 0.12.28",
  "ring",

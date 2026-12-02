@@ -4,8 +4,8 @@ import { checkMessageKey, storageSelectors } from '../src/storageSelectors.ts';
 import en from '../src/locales/en.json' with { type: 'json' };
 import vi from '../src/locales/vi.json' with { type: 'json' };
 
-test('Storage Manager lists all six selectors, Copies first', () => {
-  assert.deepEqual(storageSelectors.map(item => item.id), ['copies', 'count', 'rename', 'signature', 'translation', 'word']);
+test('Storage Manager lists all seven selectors, Copies first', () => {
+  assert.deepEqual(storageSelectors.map(item => item.id), ['copies', 'count', 'rename', 'signature', 'translation', 'secured', 'word']);
 });
 
 test('only Rename PDFs exposes persisted Backup and Output fields', () => {

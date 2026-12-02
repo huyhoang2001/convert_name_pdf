@@ -26,6 +26,12 @@ test('accepted pending questions restore as interrupted and are not resent', () 
   assert.equal(settleChatReply(accepted.session, accepted.requestId, 'done').messages.at(-1).status, 'complete');
 });
 
+test('secured selector context and secured FAQ follow-ups are valid', () => {
+  const accepted = acceptChatQuestion(emptyChatSession(), 'How do I manage secured transactions?', 'offline', { selector: 'secured', page: 'secured', previousFaqId: 'secured' });
+  assert.ok(accepted);
+  assert.ok(isChatSession(accepted.session));
+});
+
 test('session validation rejects count drift, excess messages, and oversized content', () => {
   const accepted = acceptChatQuestion(emptyChatSession(), 'Question', 'offline');
   assert.ok(accepted);

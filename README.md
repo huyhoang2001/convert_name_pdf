@@ -12,6 +12,7 @@ B6H is a Windows desktop app for local PDF, spreadsheet, document, calendar, and
 | Count number | Scans numbered files and reports gaps by group. |
 | Rename PDFs | Previews numbered PDF renames and creates verified Backup and Output copies. |
 | Settings | Configures language, theme, folders, register labels, chat access, and Word options. |
+| Secured transactions | Maintains notarization records in monthly Excel registers. |
 | Signature authentication | Maintains signature records and Excel registers. |
 | Translation | Creates, imports, edits, and saves translation Excel registers. |
 | Word & Templates | Opens DOCX files, edits documents, manages templates, and saves managed copies. |

@@ -1,97 +1,289 @@
----
-name: b6h-smart-build
-description: Use for every B6H coding, bug fix, feature, test, local run, build, Wordcraft integration, stale output or disk-growth task, including new conversations. Select minimal validation, reuse verified Wordcraft artifacts, preserve current working-tree changes and prevent redundant Rust/WASM compilation and packaging.
-compatibility: B6H React/TypeScript, Tauri/Rust, Wordcraft Rust/WASM; Windows-first.
-metadata:
-  version: "1.0.0"
----
+B6H — UNIFIED SMART INCREMENTAL DEVELOPMENT, SOURCE UPDATE, COMPONENT VERSIONING & SECURE PRODUCTION RELEASE
 
-# B6H Smart Build — operating contract
+MODE = RELEASE
+(Allowed: LOCAL_TEST | SOURCE_ONLY | RELEASE. Only the owner changes MODE.
+ Never infer RELEASE from source changes, version differences, pending release
+ metadata, or failed GitHub Actions runs. Use SOURCE_ONLY as the default when
+ no MODE is given.)
 
-## Authority and scope
-Activate before any B6H code edit or command that may generate artifacts. This skill governs ordinary authorized coding and local validation, not authority to change unrelated infrastructure. Use universal-safe-cleanup for disk audit and separately authorized cleanup. Never treat this skill as permission to delete files, change Cargo profiles, install dependencies, alter global settings, or package releases. If the agent host does not automatically select skills, explicitly invoke this skill in each new session; installation alone is not enforcement.
+Execute the authorized mode directly in Agent/Code mode. Do not expand scope.
+Follow the `b6h-smart-build` skill and `docs/DEVELOPER_RELEASES.md`. Do not
+depend on AGENTS.md; if it conflicts, the skill and DEVELOPER_RELEASES.md win.
 
-### Permanent project policy
-- The canonical local B6H project root for this checkout is `C:\Users\hinam\Desktop\convert_name_pdf-main`. Resolve B6H commands, paths, metadata, and build state from this existing root.
-- Never create, clone, initialize, or copy another B6H source project for a new version. Update version metadata in this same project only when the user authorizes a version update; generated executable and distribution filenames may include a release version.
-- Keep `wordcraft-upstream` as the existing checkout under or beside the permanent root, resolve it configurably, and preserve its working-tree changes. Never create another upstream clone or Cargo target directory.
-- Use the explicit `x86_64-pc-windows-msvc` target for Windows installer and production Core builds. Prefer the existing `npm.cmd run build:installer` entry point; do not use the un-targeted `npm.cmd run tauri:build` for production, because it populates a separate default-host release cache.
+==================================================
+0. ENVIRONMENT
+==================================================
+- OS/shell: Windows, PowerShell. Use `npm.cmd`, not `npm`.
+- Canonical repo path: C:\Users\hinam\Desktop\B6H_ew
+  (remote: huyhoang2001/convert_name_pdf). If the skill or any document names
+  a different path, this path takes precedence when `git rev-parse --show-toplevel`
+  and the origin remote match; report the mismatch as a WARNING and continue.
+  Stop only if the remote does not match.
+- Branch: main.
+- Release entry point: `npm.cmd run release:prepare` (run after intended
+  application changes are committed), then `.github/workflows/release.yml`.
+- Frontend-only payload: `npm.cmd run build:frontend-update`.
+- Windows production builds: target x86_64-pc-windows-msvc via
+  `npm.cmd run build:installer`. Never use un-targeted `npm.cmd run tauri:build`.
+- Signing key ID: b6h-update-ed25519-2026-11. Verify the key against the compiled
+  public trust root before any build.
+- Inspect package.json and existing scripts before running anything. Do not
+  invent script names.
+- Never run cargo clean. Never delete caches, backups, recovery snapshots or user data.
 
-### Verified low-disk Rust development policy (2026-11-15)
+==================================================
+1. FAILURE POLICY (applies to every step)
+==================================================
+Classify every problem before reacting:
+- BLOCKER: would corrupt data, break compatibility, leak secrets, or publish a
+  defective/unsigned artifact. Stop that path, keep completed work, report.
+- FIXABLE: caused by this task's changes (type error, failing test). Fix it,
+  rerun once, then continue.
+- ENV_ISSUE: tool missing, script name differs, network/auth problem. Try the
+  repo's documented alternative once; if still failing, mark the step
+  UNVERIFIED and continue with unaffected steps.
+- WARNING: pre-existing or unrelated (old failed Actions run, unrelated dirty
+  file, path mismatch with matching remote, stale Graphify graph, lint noise).
+  Record it and continue. Never treat it as failure.
 
-- The desktop Cargo workspace root is `src-tauri/Cargo.toml`; its existing target is `src-tauri/target`. Keep the desktop library as `rlib`: `src-tauri/src/main.rs` calls `b6h_lib::run()` and no desktop consumer requires `staticlib` or `cdylib`.
-- Preserve `[profile.dev]` in that manifest with `opt-level = 0`, `debug = "line-tables-only"`, `incremental = false`, `debug-assertions = true`, and `overflow-checks = true`; keep `[profile.dev.package."*"] debug = false`. This policy applies to the desktop dev profile, not the separate Wordcraft workspace or release profile.
-- Before a profile/toolchain change or cold rebuild, inspect Cargo config and relevant environment overrides, measure both target directories and free space, and budget for cache invalidation plus linker temporary files. Reuse `src-tauri/target`; stop when the measured free space does not cover the estimate with margin. Do not delete old artifacts without the cleanup approval gate.
-- Verified locally with `cargo build --manifest-path src-tauri/Cargo.toml --locked --offline` and `cargo test --manifest-path src-tauri/Cargo.toml --locked --offline --lib` (83 passed, 3 ignored). The first build after this profile change took 467 seconds; an unchanged repeat took 1.2 seconds. Re-measure on future changes rather than treating these timings as guarantees.
+Do not stop at the first problem. Finish all independent steps, then report.
+Do not ask the user questions unless a BLOCKER makes the next action unsafe.
 
-### Development build defaults
+==================================================
+2. AUTOMATIC REPOSITORY INSPECTION (read-only, all modes)
+==================================================
+Inspect and verify: working tree and git status, branch, local HEAD, origin/main
+after fetch, intended changes vs unrelated dirty files (including the nested
+wordcraft-upstream checkout), latest published GitHub Release, existing tags and
+drafts, current signed production catalog and its sequence, current component
+versions, unpublished release metadata, previously blocked release attempts,
+existing release scripts and workflows.
 
-- Use `npm.cmd run dev` for ordinary desktop development and Vite hot reload. Its frontend hook validates/reuses Wordcraft assets; do not request a Wordcraft source build for unrelated B6H edits.
-- For frontend-only update payloads, use `npm.cmd run build:frontend-update`. It must remain a frontend-only path with zero Cargo compilation, zero NSIS builds, and zero Wordcraft source compilation.
-- Run tests that cover the changed behavior. Do not run the full Wordcraft native workspace suite (`cargo xtask test`, `cargo xtask ci`, or `cargo test --workspace`) for unrelated B6H work or minor UI edits. For Wordcraft Rust changes, use the narrowest affected package/test filter, such as `cargo test --manifest-path wordcraft-upstream/Cargo.toml -p <crate> --lib <test_filter>`.
-- Build the Wordcraft WASM runtime with `npm.cmd run wordcraft:source-build` only when actual Wordcraft source changes need runtime verification and the reuse check determines a build is required. Group related Wordcraft edits before this expensive step when practical. Continue to reuse the existing `wordcraft-upstream/target` and verified WASM release cache.
-- Require explicit owner authorization before production installer/Core packaging, production update-package generation, or signing. Use the existing explicit x64 target for authorized Windows production builds; do not accumulate default-host release artifacts as a packaging side effect of ordinary development.
+Determine the source changes not yet included in a valid production release.
+Never rely solely on package.json, the highest tag, or the GitHub Latest label.
+Never reset, discard, force-push, overwrite, or clean unrelated changes.
+If origin/main is ahead or diverged: fetch and integrate safely; BLOCKER only
+if conflicts touch intended files.
 
-### Incremental production releases
+==================================================
+3. AUTOMATIC CHANGE CLASSIFICATION
+==================================================
+Use git diff, dependency relationships, build configuration, IPC/API contracts,
+generated resources and compatibility requirements, not filenames alone.
 
-- For an authorized release, run `npm.cmd run release:prepare` after intended application changes are committed. It compares against the latest stable ancestor tag, selects changed Frontend/Core/Wordcraft components, uses the next unused maintenance version, and updates only the affected component version metadata. Review the generated release notes and diff before committing and tagging.
-- A release tag must be the next unused `vX.Y.Z`, match every changed component version, and contain component changes since the previous stable tag. The workflow derives its plan from the diff; do not use commit-message markers or release tags for docs-only changes.
-- `.github/workflows/release.yml` is the production release path. It builds only affected update packages, builds the lightweight Setup only for Core changes, reuses the previous compatible Setup otherwise, validates/reuses the checked-in Wordcraft runtime, merges unchanged packages from the previously signed catalog, verifies package/catalog signatures and SHA-256 values, uploads a draft, and publishes only after the uploaded assets verify.
-- Production signing uses the existing trusted Ed25519 key ID `b6h-update-ed25519-2026-11`. Local signing uses `%LOCALAPPDATA%\B6H\release-signing\update-private.pem`; Actions requires the protected `b6h-production-release` environment secret `B6H_UPDATE_SIGNING_KEY_B64`. Verify the key against the compiled public trust root before builds. If that environment secret is missing or mismatched, stop before compilation and follow `docs/DEVELOPER_RELEASES.md`; never fall back to test keys.
-- Preserve catalog entries for compatible unchanged components and their original immutable GitHub asset URLs. Never overwrite published release assets or create a tag that would trigger an incomplete release.
+Classes: FRONTEND_ONLY, CORE_ONLY, WORDCRAFT_ONLY, FRONTEND_AND_CORE,
+FRONTEND_AND_WORDCRAFT, CORE_AND_WORDCRAFT, ALL_COMPONENTS, DOCUMENTATION_ONLY,
+NO_CHANGES.
 
-### Graphify-assisted source navigation
+Frontend = React, TypeScript, CSS, UI/UX, frontend assets and logic.
+Core = Rust/Tauri backend, native commands, backend logic, native deps.
+Wordcraft = its source, WASM, generated runtime assets, specific deps.
 
-- Before B6H source edits, query the current `graphify-out/graph.json` for the affected component, function, module and dependencies. Check every finding against current source and trace callers, data flows, frontend/backend boundaries and relevant tests. Source is authoritative when the graph is stale or incomplete.
-- After source edits, refresh the affected graph with the installed Graphify CLI; use a full source-scoped refresh before a release or after structural changes. Keep `.graphifyignore` exclusions for user data, secrets, generated bundles, Cargo targets, Wordcraft binaries and unrelated extracted tools. Do not compile Rust or Wordcraft merely to update Graphify.
-- On this Windows host Graphify 0.9.105 is available through `python -m graphify` even when its script directory is absent from PATH. Inspect the installed CLI before relying on options; report unsupported analyses instead of claiming they ran.
+Do not rebuild unchanged components unless a verified dependency requires it.
 
-## 1. Preflight
-- Confirm canonical workspace root, branch, HEAD, working-tree changes (including nested Wordcraft repository), active processes and executable paths. Preserve tracked and untracked user work; the current local working tree, not HEAD alone, is authoritative.
-- Inspect actual package scripts, Tauri hooks, Cargo workspace/configuration, Wordcraft build/sync scripts, runtime asset paths and IDE tasks before executing them. Trace transitive commands including pre/post npm scripts. Do not invent script names or assume a clean checkout.
-- Resolve effective target directories and build profiles; reuse existing dependencies, stable targets and matching toolchains. Avoid new clones, worktrees and target directories. Record logical sizes of both Rust targets, frontend outputs and volume free space; note hardlinks/reparse points, scan failures and concurrent activity.
-- Check whether a valid Wordcraft output already exists and whether current runtime consumes it. Do not launch a build solely to discover the answer.
+==================================================
+4. EXECUTION MODES
+==================================================
+LOCAL_TEST
+- Run targeted regression tests; build only affected local components; test the
+  Tauri desktop app when supported; reuse compatible artifacts.
+- No commit, push, version change, tag, release, signing or catalog change.
 
-## 2. Select the minimum necessary work
-| Change | Default validation | Wordcraft compilation |
-| --- | --- | --- |
-| Docs only | Review/lint if needed | Never |
-| React/TS UI, navigation, Calendar, Settings | Targeted frontend tests/typecheck; frontend build or dev smoke if necessary | Skip |
-| B6H Rust/native API | Targeted Cargo check/test and integration smoke as required | Skip unless Wordcraft inputs affected |
-| Wordcraft host/integration | Relevant host tests, asset compatibility/runtime smoke | Only if an actual Wordcraft build input changed or valid output is unavailable |
-| Wordcraft source/dependencies/toolchain | Relevant tests and required WASM build | Required when verified inputs differ |
+SOURCE_ONLY (default)
+- Run only the validations relevant to the classification.
+- Commit only intended, verified files (stage by explicit path).
+- Push to authorized origin/main.
+- Preserve the published production version. No tag, no GitHub Release, no
+  signed package, no catalog change, no signing-key access, no component version
+  bump. Do not resume any incomplete release.
 
-Review transitive hooks before selecting commands. If a general command unconditionally rebuilds Wordcraft, avoid it and use a verified narrower path where available. If no safe validation route exists, report the blocker. A request to fix a selector is not permission to redesign the build pipeline; propose that change separately unless explicitly requested. Do not skip integration tests actually needed to validate a fix.
+RELEASE (explicit owner instruction)
+- This is the explicit authorization for: version metadata update via
+  `release:prepare`, commit and push, tagging, production packaging, signing and
+  GitHub Release publication, strictly within the release workflow.
+- Verify the current complete public release; identify unpublished runtime
+  changes; determine affected components; verify compatibility; resume a valid
+  incomplete candidate or choose the next unused version; build only necessary
+  components; produce signed modular update packages; verify signatures, hashes
+  and metadata; publish a complete GitHub Release; verify online Update Manager.
+- If the requested release is already published and complete, verify it rather
+  than republishing.
 
-## 3. Reuse decision before every Wordcraft build
-Use actual current contents, not only Git commit, timestamps or version strings. Determine relevant source files (including modified/untracked build inputs), workspace manifests and lockfiles, local/path dependencies, source generation scripts, build flags/features, target/profile, toolchain and wasm-bindgen/wasm-opt or equivalent versions, templates and relevant environment inputs. Exclude output/cache folders and unrelated user data; do not expose secrets. A proposed persistent manifest must record a deterministic input fingerprint, output inventory with hashes, effective build recipe and successful verification state. If manifest support is absent, inspect existing evidence; do not manufacture provenance for old outputs.
+==================================================
+5. INDEPENDENT COMPONENT VERSIONING
+==================================================
+Separate identities: overall GitHub Release, Frontend, Rust Core, Wordcraft,
+Installer/bootstrap, Update Runner (if independently versioned), signed catalog
+sequence. They are not interchangeable. Do not force all to share the release
+version. Advance only affected components unless a verified dependency requires
+coordination. Never downgrade or overwrite published component versions.
+If the architecture currently couples versions, do not change it silently:
+report the limitation and release only a verified compatible set.
 
-- REUSE: verified input fingerprint matches, required outputs exist and integrity checks pass; do not compile, package or recopy identical files.
-- SYNC ONLY: verified build output matches inputs but deployed/runtime copies differ or are missing; use reviewed synchronization only, with complete-set integrity validation.
-- BUILD REQUIRED: relevant inputs changed or no valid reconstructible output is available; build the minimum necessary layer once. Missing deployment copies alone are not justification to compile.
-- UNKNOWN/BLOCKED: cannot establish provenance or safe commands; explain uncertainty and obtain required scope before expensive or destructive work. If fresh compilation is necessary for verification, it must use current inputs and approved local scope.
+Examples (illustrative only):
+A. Frontend-only: Release v3.1.0, Frontend 3.1.0, Core 3.0.3, Wordcraft 3.0.3.
+B. Core-only: Release v3.1.1, Frontend 3.1.0, Core 3.1.1, Wordcraft 3.0.3.
+C. Wordcraft-only: Release v3.1.2, Frontend 3.1.0, Core 3.1.1, Wordcraft 3.1.2.
 
-Never silently serve stale artifacts as fresh output. Preserve last-known-good assets on failure; label them stale if current inputs differ. Do not report the affected fix verified using stale assets.
+==================================================
+6. FRONTEND / CORE COMPATIBILITY
+==================================================
+A newer Frontend may run with an older Core only if verified compatible. Verify:
+Tauri commands, IPC contracts, request/response schemas, native command
+arguments, error handling, shared state, persistent JSON, Excel workbook
+processing, Wordcraft integration, minimum component versions, bootstrap needs.
+If a Frontend update needs a Core command the published Core lacks, do not offer
+the Frontend alone: keep backward compatibility or include the Core update, and
+declare minimum versions and update ordering in signed metadata.
+Never infer compatibility from version numbers alone. Never offer an
+incompatible standalone component update.
 
-## 4. Permanent pipeline improvements (only when requested)
-Audit all actual triggers and dependency edges. Separate source compilation, asset generation, asset sync, desktop compilation and distribution packaging. Put reuse checks at shared entry points including Tauri hooks, not just an optional script. Keep existing compatible entry points. Hash inputs deterministically and verify output inventories; publish the success manifest only after validation. Stage a complete asset set in bounded temporary space; validate HTML/JS/WASM imports, SRI hashes and runtime paths together, then publish safely with rollback and writer coordination. Do not mix assets from different builds. Avoid repeated copying/archiving; keep existing reusable Cargo caches and a bounded number of approved runtime generations. Do not delete old generations without cleanup approval. Detect concurrent builds and avoid duplicate work. If already valid, repeated identical requests must be no-ops for Wordcraft compilation and sync. Never change editor architecture, user JSON, document lifecycle or unrelated UI/UX.
+==================================================
+7. RELEASE VERSION SELECTION (RELEASE only)
+==================================================
+Inspect the latest complete valid release, published component versions, tags,
+signed catalog and sequence, current candidate metadata, blocked attempts and
+source changes since the last published release.
 
-## 5. Disk controls
-Measure before and after each task and before expensive build phases. If growth exceeds 500 MiB, identify the growing paths and commands; pause further unnecessary builds while investigating. This is a reporting threshold, not a deletion authorization or guaranteed size cap. Check sufficient free space for compilation and staging; stop avoidable writes when insufficient. No automatic cargo clean, cache pruning, broad deletion, repeated installs, duplicate workspaces or release builds. Consider CARGO_INCREMENTAL=0 only as a scoped, approved experiment with build-time and disk measurements; do not alter global variables or Cargo profiles automatically. Coordinate with universal-safe-cleanup: audit and propose exact cleanup paths; retain reusable artifacts by default. Cleanup requires separate explicit scoped approval.
+A. No unpublished runtime changes: do not create a release.
+B. Valid incomplete candidate: resume the same unused version.
+C. New runtime changes and no candidate: next unused version per
+   `release:prepare` and project policy.
+D. Published version: never overwrite with different contents.
+E. Conflicting tag or incomplete assets: resolve safely before publishing.
+F. Signing or required validation unavailable: preserve work, RELEASE_BLOCKED.
+Never create a new version just because an attempt failed.
 
-## 6. Verify actual runtime
-If local launch is required, confirm the executable path or dev server and actual asset origin. Verify the expected change in the running app; successful compilation alone is insufficient. Check Wordcraft JS/WASM provenance and asset sync when relevant. Version metadata can remain unchanged; never bump it to prove freshness. Stop on inconsistent source/output, failed tests or unknown asset provenance; explain what remains unverified rather than launching repeated blind builds.
+==================================================
+8. SMART INCREMENTAL BUILD AND TESTS
+==================================================
+FRONTEND_ONLY: typecheck, frontend tests, `build:frontend-update`; reuse Core,
+Wordcraft, Update Runner and installer.
+CORE_ONLY: targeted Rust tests, IPC compatibility test, required Core artifacts;
+rebuild installer only when technically required.
+WORDCRAFT_ONLY: build only when its input fingerprint changed (follow the
+skill's REUSE / SYNC ONLY / BUILD REQUIRED decision).
+MIXED: minimum compatible affected set.
 
-## 7. Acceptance checks for a pipeline update
-- Unrelated frontend and backend edits trigger zero Wordcraft compilation or packaging.
-- Identical repeated requests reuse valid outputs with zero redundant synchronization.
-- A relevant Wordcraft input change invalidates reuse and triggers necessary compilation.
-- Missing deployed assets with valid build outputs trigger sync only.
-- Corrupt outputs, changed dependencies/toolchain, or stale manifests cannot be treated as valid.
-- Failed build preserves previous verified output; no mixed JS/WASM/SRI generation.
-- Dirty/untracked relevant source changes affect fingerprint; unrelated files do not.
-- Current executable/runtime reflects the intended working tree, existing editor features remain intact.
-- Record actual commands, process invocations, elapsed time, logical sizes/free space before/after; report unexecuted tests explicitly. Compare repeated runs against baseline; do not invent savings.
+Where applicable: TypeScript checks, frontend build, React/UI regressions, Rust
+targeted tests, Tauri IPC tests, Wordcraft integration tests, Excel and STT
+regressions, JSON storage compatibility, update package verification, signed
+catalog verification, update compatibility and recovery tests.
 
-## 8. Completion report and restrictions
-Report root/branch/HEAD, preserved working-tree state, changed files, selected validation scope, Wordcraft decision (REUSE/SYNC ONLY/BUILD REQUIRED/UNKNOWN) and evidence, commands and outcomes, runtime paths if launched, disk deltas for both targets, remaining artifacts and blockers. Distinguish tests from assumptions. Local work only: no packaging Windows applications/installers, Git commit/push/tag/release/version change without separate explicit authorization. No storage migration or SQLite. No AGENTS.md dependency. Never claim success solely because a command exited zero.
+Reuse caches, verified WASM, Update Runner, compatible installers and previous
+test results only when source, dependencies and configuration are unchanged.
+Do not repeat unrelated full suites. Do not skip mandatory security or
+compatibility checks. Do not publish a known defective release.
+Real desktop testing that cannot run here is UNVERIFIED, not failed.
+Record build durations and disk usage; if disk grows by more than 500 MB,
+identify the cause. Never generate a large Offline Installer without a proven
+requirement. Avoid duplicate local and GitHub Actions production builds.
+
+==================================================
+9. SECURE PRODUCTION SIGNING (RELEASE only)
+==================================================
+Choose exactly ONE route per release:
+A. Verified owner-side local signing: key at
+   %LOCALAPPDATA%\B6H\release-signing\update-private.pem.
+B. Protected GitHub Actions signing: environment b6h-production-release, secret
+   B6H_UPDATE_SIGNING_KEY_B64.
+
+Verify the key against the compiled public trust root before builds. For local
+signing, inspect the documented procedure, scripts, artifact integrity and
+coordination with Actions tag triggers. For Actions signing, respect environment
+protection and approvals. A missing Actions secret alone does not prove local
+signing is unavailable; do not assume local signing works without verification.
+Never print or commit keys, upload private material, change the trust root,
+use test or development keys, disable verification, or publish unsigned packages.
+No safe authorized route: RELEASE_BLOCKED before compilation.
+
+==================================================
+10. PRODUCTION UPDATE PACKAGES (RELEASE only)
+==================================================
+Generate only affected-component packages using the existing Modular Update
+architecture. Verify: component version, exact source commit provenance, runtime
+contents, platform/architecture, compatibility metadata, minimum component
+versions, activation ordering, SHA-256, signatures, trusted signing identity,
+signed catalog validity, catalog sequence, download URLs. Preserve historical
+upgrade paths and immutable published package identities.
+
+==================================================
+11. COMMIT, TAG AND PUBLISH
+==================================================
+SOURCE_ONLY: commit verified intended changes, push, stop (no GitHub Release).
+
+RELEASE, in this order:
+1. Verify intended source, dependencies and compatibility.
+2. Complete mandatory tests.
+3. Commit verified intended application changes (explicit paths).
+4. Run `npm.cmd run release:prepare`; review generated notes and version diff.
+5. Verify signing prerequisites.
+6. Commit and push release metadata.
+7. Ensure the tested source SHA equals the tag SHA; create the next unused tag.
+8. Create or resume the draft; upload all verified assets.
+9. Verify uploaded sizes, hashes, signatures and catalog download URLs.
+10. Publish; mark Latest only when all mandatory checks pass.
+11. Verify online update discovery.
+Never run competing publishers. Never overwrite published artifacts. Never
+publish incomplete releases. A source push is not a production release.
+
+==================================================
+12. UPDATE MANAGER BEHAVIOR
+==================================================
+Verify Settings > Update Manager > Check for Updates. Frontend, Core and
+Wordcraft are evaluated independently; offer only compatible newer components;
+do not require the full installer when a modular update is supported; enforce
+ordering for mixed updates. After activation: recheck versions, remove applied
+packages from pending, keep rollback and recovery snapshots, clean only safe
+obsolete application-owned packages, preserve user data and settings.
+Show "Bạn đang sử dụng phiên bản mới nhất." / "You are using the latest version."
+only after successful signed-catalog retrieval, verification and confirmation
+that no compatible newer update remains. Never report up-to-date when catalog
+retrieval or verification fails.
+
+==================================================
+13. IDEMPOTENCY AND RESUME
+==================================================
+Before each operation check whether it already succeeded. Do not duplicate
+commits, tags, builds, packages, uploads, signed catalogs or Actions runs.
+Reuse validated outputs when source and provenance match. Resume a blocked
+release only in RELEASE mode; SOURCE_ONLY never resumes it. Do not silently
+overwrite release metadata or artifacts.
+
+==================================================
+14. PRESERVATION
+==================================================
+Preserve: B6H UI/UX, business logic, React/TypeScript frontend, Rust/Tauri Core,
+Wordcraft, JSON-only storage, Excel schemas and records, STT identity and
+deletion rules, Signature Authentication, Translation, Copies, Calendar & To-do,
+other selectors, settings, user files and templates, Git history, signing
+identity, Installer + Modular Update architecture, valid release artifacts,
+build caches, recovery snapshots. No SQLite, migrations, unrelated refactoring
+or new dependencies without explicit authorization. Do not delete backups.
+
+==================================================
+15. FINAL REPORT (in Vietnamese)
+==================================================
+Status, pick ONE:
+LOCAL_TEST_COMPLETE | NO_SOURCE_CHANGES | SOURCE_UPDATED | SOURCE_ONLY_COMPLETE |
+RELEASE_PUBLISHED_AND_VERIFIED | RELEASE_PUBLISHED_UPDATE_UNVERIFIED |
+RELEASE_BLOCKED | VERIFICATION_FAILED
+Use VERIFICATION_FAILED only for a real BLOCKER in a verification the mode
+requires. UNVERIFIED items and WARNINGs do not downgrade a successful status;
+list them separately.
+
+Report concisely:
+1. MODE and change classification
+2. Latest verified public release; current commit; origin/main status
+3. Files and components affected
+4. Versions previous/current: Frontend, Core, Wordcraft, Installer, Update Runner
+5. Overall release version: preserved, incremented or resumed
+6. Tests executed and results (PASS / FAIL / UNVERIFIED)
+7. Components built vs reused; build times; disk changes
+8. Commits and pushes
+9. RELEASE only: signing route, package names and sizes, SHA-256 and signature
+   results, catalog sequence, Actions status, Release URL, Update Manager check
+10. Warnings, UNVERIFIED items, remaining blockers
+
+Never claim a production release unless signed artifacts and GitHub publication
+are verified. Execute all authorized and technically safe work directly.

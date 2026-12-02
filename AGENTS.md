@@ -1,6 +1,6 @@
 # B6H project instructions
 
-These instructions apply only to `C:\Users\hinam\Desktop\convert_name_pdf-main` and its existing `wordcraft-upstream` checkout. Read `.agents/skills/b6h-smart-build/SKILL.md` before B6H development, testing, builds, Wordcraft integration, or cleanup.
+These instructions apply only to `C:\Users\hiname\Desktop\B6H_ew` and its existing `wordcraft-upstream` checkout. Read `.agents/skills/b6h-smart-build/SKILL.md` before B6H development, testing, builds, Wordcraft integration, or cleanup.
 
 - Default to `npm.cmd run dev` for development and hot reload. Keep frontend-only updates on `npm.cmd run build:frontend-update`; they must not compile Cargo, NSIS, or Wordcraft source.
 - Select tests for the changed functionality. Do not run the full Wordcraft native workspace suite for unrelated B6H changes or minor UI edits. Use a package- and test-filtered Cargo test when Wordcraft Rust changes need native validation.

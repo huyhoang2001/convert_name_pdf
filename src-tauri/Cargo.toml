@@ -1,6 +1,6 @@
 [package]
 name = "b6h"
-version = "3.0.7"
+version = "3.0.9"
 description = "B6H desktop application"
 authors = ["Local"]
 license = ""

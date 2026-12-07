@@ -33,6 +33,7 @@ const env = {
   ...process.env,
   APPDATA: profile,
   LOCALAPPDATA: local,
+  WEBVIEW2_USER_DATA_FOLDER: join(root, 'webview2'),
   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
 };
 let app;

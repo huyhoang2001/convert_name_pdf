@@ -93,6 +93,7 @@ test('release preparation updates only the UI knowledge version field', () => {
 
 test('production release signing requires explicit authorization and verifies the immutable version tag', async () => {
   const workflow = await readFile(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
+  const smoke = await readFile(new URL('../scripts/verify-online-discovery.mjs', import.meta.url), 'utf8');
   assert.match(workflow, /^on:\r?\n  workflow_dispatch:/m);
   assert.doesNotMatch(workflow, /^  push:/m);
   assert.match(workflow, /release_tag:\r?\n\s+description: Existing immutable version tag to build and publish\r?\n\s+required: true\r?\n\s+type: string/);
@@ -110,6 +111,8 @@ test('production release signing requires explicit authorization and verifies th
   assert.match(workflow, /B6H_UPDATE_TRUST_ROOTS: '\{"b6h-update-ed25519-2026-12":"75efa8fea43d1035f83d1194fcc18d05bb5b429ffcd9e2c789d4626883354918"\}'/);
   assert.match(workflow, /\$productionKeyHex = '75efa8fea43d1035f83d1194fcc18d05bb5b429ffcd9e2c789d4626883354918'/);
   assert.match(workflow, /git show origin\/main:scripts\/verify-online-discovery\.mjs/);
+  assert.match(smoke, /WEBVIEW2_USER_DATA_FOLDER: join\(root, 'webview2'\)/);
+  assert.match(smoke, /server\.listen\(0, '127\.0\.0\.1'/);
   assert.doesNotMatch(workflow, /b6h-update-ed25519-2026-11/);
 });
 

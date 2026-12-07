@@ -362,7 +362,11 @@ jobs:
           B6H_EXPECTED_COMPONENTS: ${{ steps.assets.outputs.legacyComponents }}
           B6H_VERSION: ${{ steps.plan.outputs.version }}
           B6H_PREVIOUS_SETUP: ${{ steps.assets.outputs.previousSetup }}
-        run: node scripts/verify-online-discovery.mjs --setup "$env:B6H_PREVIOUS_SETUP" --version $env:B6H_VERSION --expected $env:B6H_EXPECTED_COMPONENTS
+        run: |
+          $smokeScript = Join-Path $env:RUNNER_TEMP 'verify-online-discovery.mjs'
+          git show origin/main:scripts/verify-online-discovery.mjs | Set-Content -LiteralPath $smokeScript -Encoding utf8
+          if ($LASTEXITCODE -ne 0) { throw 'Could not load the current online discovery smoke harness.' }
+          node $smokeScript --setup "$env:B6H_PREVIOUS_SETUP" --version $env:B6H_VERSION --expected $env:B6H_EXPECTED_COMPONENTS
 
       - name: Return release to draft if online discovery fails
         if: failure() && steps.publish.outcome == 'success'

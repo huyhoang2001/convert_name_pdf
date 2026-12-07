@@ -109,6 +109,7 @@ test('production release signing requires explicit authorization and verifies th
   assert.match(workflow, /release-plan\.mjs verify-key/);
   assert.match(workflow, /B6H_UPDATE_TRUST_ROOTS: '\{"b6h-update-ed25519-2026-12":"75efa8fea43d1035f83d1194fcc18d05bb5b429ffcd9e2c789d4626883354918"\}'/);
   assert.match(workflow, /\$productionKeyHex = '75efa8fea43d1035f83d1194fcc18d05bb5b429ffcd9e2c789d4626883354918'/);
+  assert.match(workflow, /git show origin\/main:scripts\/verify-online-discovery\.mjs/);
   assert.doesNotMatch(workflow, /b6h-update-ed25519-2026-11/);
 });
 

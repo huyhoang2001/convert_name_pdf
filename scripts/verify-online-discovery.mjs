@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 
 if (process.env.B6H_ONLINE_DISCOVERY_SMOKE !== '1') throw Error('Set B6H_ONLINE_DISCOVERY_SMOKE=1 to enable the isolated release smoke test.');
@@ -20,7 +21,14 @@ const install = join(root, 'install');
 const profile = join(root, 'profile');
 const local = join(root, 'local');
 await Promise.all([mkdir(install), mkdir(profile), mkdir(local)]);
-const port = 9230 + (process.pid % 500);
+const port = await new Promise((resolve, reject) => {
+  const server = createServer();
+  server.once('error', reject);
+  server.listen(0, '127.0.0.1', () => {
+    const value = server.address().port;
+    server.close(error => error ? reject(error) : resolve(value));
+  });
+});
 const env = {
   ...process.env,
   APPDATA: profile,
@@ -36,6 +44,7 @@ async function page() {
 }
 
 async function invoke(command) {
+  let lastFailure = 'no Tauri page found';
   for (let attempt = 0; attempt < 120; attempt++) {
     try {
       const target = await page();
@@ -58,12 +67,15 @@ async function invoke(command) {
         } }));
       });
       if (result?.ready) return result.value;
-    } catch {}
+      lastFailure = 'Tauri invoke API is unavailable in the WebView.';
+    } catch (error) {
+      lastFailure = error instanceof Error ? error.message : String(error);
+    }
     socket?.close();
     socket = undefined;
     await delay(500);
   }
-  throw Error(`The installed B6H app did not expose ${command}.`);
+  throw Error(`The installed B6H app did not expose ${command}: ${lastFailure}`);
 }
 
 try {

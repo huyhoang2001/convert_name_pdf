@@ -116,7 +116,8 @@ test('production Frontend packages declare the planned minimum Core version', as
   const workflow = await readFile(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
   assert.match(workflow, /\$frontendMinimumCore = if \(\$env:B6H_CORE_CHANGED -eq 'true'\) \{ \$env:B6H_CORE_VERSION \} else \{ \$env:B6H_PREVIOUS_CORE_VERSION \}/);
   assert.match(workflow, /pack --component frontend[^\r\n]*--core \$frontendMinimumCore/);
-  assert.match(workflow, /\$legacyPackages = @\(\$packages \| Where-Object \{[^]*?\$frontendMinimumCore -le \[version\]\$env:B6H_BASE_VERSION/);
+  assert.match(workflow, /\$legacyPackages = @\(\$packages \| Where-Object \{[^]*?\$frontendMinimumCore -le \[version\]\$env:B6H_PREVIOUS_CORE_VERSION/);
+  assert.match(workflow, /gh release upload \$tag @assets --repo \$env:GITHUB_REPOSITORY --clobber/);
   assert.match(workflow, /\$needsFullCatalog = \$env:B6H_REVISION -ne '0' -or \$legacyPackages\.Count -ne \$packages\.Count/);
   assert.match(workflow, /B6H_EXPECTED_COMPONENTS: \$\{\{ steps\.assets\.outputs\.legacyComponents \}\}/);
   assert.ok(workflow.indexOf('Build Core and lightweight installer when changed') < workflow.indexOf('Build Frontend payload when changed'));

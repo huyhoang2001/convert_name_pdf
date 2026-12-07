@@ -236,7 +236,7 @@ jobs:
           $baseUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$env:B6H_VERSION"
           $catalog = Join-Path $releaseDir 'catalog.json'
           $legacyPackages = @($packages | Where-Object {
-            if ($_ -like '*-frontend.b6hupdate') { return [version]$frontendMinimumCore -le [version]$env:B6H_BASE_VERSION }
+            if ($_ -like '*-frontend.b6hupdate') { return [version]$frontendMinimumCore -le [version]$env:B6H_PREVIOUS_CORE_VERSION }
             return $true
           })
           $needsFullCatalog = $env:B6H_REVISION -ne '0' -or $legacyPackages.Count -ne $packages.Count
@@ -317,7 +317,7 @@ jobs:
           if ($LASTEXITCODE -eq 0) {
             if ($draft.Trim() -ne 'true') { throw "Release $tag is already published; refusing to replace its assets." }
             $assets = @(Get-ChildItem -LiteralPath $env:B6H_RELEASE_DIR -File | ForEach-Object FullName)
-            gh release upload $tag @assets --repo $env:GITHUB_REPOSITORY
+            gh release upload $tag @assets --repo $env:GITHUB_REPOSITORY --clobber
           } else {
             gh release create $tag --repo $env:GITHUB_REPOSITORY --draft --verify-tag --latest=false --title "B6H $tag — Installer & Modular Update" --notes-file RELEASE_NOTES.md
             if ($LASTEXITCODE -ne 0) { throw 'Could not create the draft GitHub release.' }

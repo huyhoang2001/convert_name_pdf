@@ -103,6 +103,7 @@ test('production release signing requires explicit authorization and verifies th
   assert.match(workflow, /Verify immutable release tag checkout/);
   assert.doesNotMatch(workflow, /GITHUB_REF_NAME/);
   assert.doesNotMatch(workflow, /CARGO_TARGET_DIR: src-tauri\/target/);
+  assert.ok(workflow.indexOf('Build Update Runner before Core tests') < workflow.indexOf('Run affected Core update discovery tests'));
   assert.match(workflow, /environment: B6H/);
   assert.match(workflow, /secrets\.B6H\s*\}\}/);
   assert.match(workflow, /release-plan\.mjs verify-key/);

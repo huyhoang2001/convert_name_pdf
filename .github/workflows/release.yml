@@ -24,7 +24,6 @@ jobs:
     environment: B6H
     env:
       B6H_UPDATE_TRUST_ROOTS: '{"b6h-update-ed25519-2026-12":"75efa8fea43d1035f83d1194fcc18d05bb5b429ffcd9e2c789d4626883354918"}'
-      CARGO_TARGET_DIR: src-tauri/target
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Check out tagged source and history

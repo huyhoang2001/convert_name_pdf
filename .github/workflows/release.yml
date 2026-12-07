@@ -3,6 +3,10 @@ name: B6H Incremental Production Release
 on:
   workflow_dispatch:
     inputs:
+      release_tag:
+        description: Existing immutable version tag to build and publish
+        required: true
+        type: string
       authorize_production_signing:
         description: Explicitly authorize production signing and publication for this version tag
         required: true
@@ -13,23 +17,34 @@ permissions:
   contents: write
 
 concurrency:
-  group: b6h-production-release-${{ github.ref }}
+  group: b6h-production-release-${{ inputs.release_tag }}
   cancel-in-progress: false
 
 jobs:
   release:
-    if: ${{ inputs.authorize_production_signing == true && startsWith(github.ref, 'refs/tags/v') }}
+    if: ${{ inputs.authorize_production_signing == true && startsWith(inputs.release_tag, 'v') }}
     runs-on: windows-latest
     timeout-minutes: 90
     environment: B6H
     env:
       B6H_UPDATE_TRUST_ROOTS: '{"b6h-update-ed25519-2026-12":"75efa8fea43d1035f83d1194fcc18d05bb5b429ffcd9e2c789d4626883354918"}'
       GH_TOKEN: ${{ github.token }}
+      B6H_RELEASE_TAG: ${{ inputs.release_tag }}
     steps:
       - name: Check out tagged source and history
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ inputs.release_tag }}
+
+      - name: Verify immutable release tag checkout
+        shell: pwsh
+        run: |
+          if ($env:B6H_RELEASE_TAG -notmatch '^v\d+\.\d+\.\d+$') { throw 'Release tag must be vX.Y.Z.' }
+          $tagCommit = git rev-list -n 1 $env:B6H_RELEASE_TAG
+          if ($LASTEXITCODE -ne 0) { throw "Release tag $env:B6H_RELEASE_TAG does not exist." }
+          $checkoutCommit = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $tagCommit -ne $checkoutCommit) { throw 'Checkout does not match the requested release tag.' }
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -76,7 +91,7 @@ jobs:
         id: plan
         shell: pwsh
         run: |
-          $json = node scripts/release-plan.mjs plan --tag $env:GITHUB_REF_NAME
+          $json = node scripts/release-plan.mjs plan --tag $env:B6H_RELEASE_TAG
           if ($LASTEXITCODE -ne 0) { throw 'Release planning failed.' }
           $plan = $json | ConvertFrom-Json
           if ($plan.releaseIdentity.revision -gt 0) { throw 'Revision packaging is blocked until shipped base-version discovery and activation have been verified.' }
@@ -88,7 +103,7 @@ jobs:
           "core=$(([bool]($components -contains 'core')).ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "wordcraft=$(([bool]($components -contains 'wordcraft')).ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "runner=$(([bool]$runner).ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
-          "version=$($env:GITHUB_REF_NAME.Substring(1))" >> $env:GITHUB_OUTPUT
+          "version=$($env:B6H_RELEASE_TAG.Substring(1))" >> $env:GITHUB_OUTPUT
           "revision=$($plan.releaseIdentity.revision)" >> $env:GITHUB_OUTPUT
           "baseVersion=$($plan.releaseIdentity.baseVersion)" >> $env:GITHUB_OUTPUT
           "frontendVersion=$($plan.frontendVersion)" >> $env:GITHUB_OUTPUT
@@ -293,7 +308,7 @@ jobs:
         env:
           B6H_RELEASE_DIR: ${{ steps.assets.outputs.releaseDir }}
         run: |
-          $tag = $env:GITHUB_REF_NAME
+          $tag = $env:B6H_RELEASE_TAG
           $draft = gh release view $tag --repo $env:GITHUB_REPOSITORY --json isDraft --jq .isDraft 2>$null
           if ($LASTEXITCODE -eq 0) {
             if ($draft.Trim() -ne 'true') { throw "Release $tag is already published; refusing to replace its assets." }
@@ -313,7 +328,7 @@ jobs:
         run: |
           $verifyDir = Join-Path $env:RUNNER_TEMP 'b6h-uploaded-release'
           New-Item -ItemType Directory -Path $verifyDir -Force | Out-Null
-          gh release download $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --dir $verifyDir
+          gh release download $env:B6H_RELEASE_TAG --repo $env:GITHUB_REPOSITORY --dir $verifyDir
           if ($LASTEXITCODE -ne 0) { throw 'Could not download the draft release assets for verification.' }
           foreach ($file in Get-ChildItem -LiteralPath $verifyDir -File | Where-Object Extension -ne '.sha256') {
             $sidecar = "$($file.FullName).sha256"
@@ -334,7 +349,7 @@ jobs:
         shell: pwsh
         run: |
           if ('${{ steps.plan.outputs.revision }}' -ne '0') { throw 'Revision publication is blocked until the shipped base-version updater has completed verified discovery and activation testing.' }
-          gh release edit $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --draft=false --latest
+          gh release edit $env:B6H_RELEASE_TAG --repo $env:GITHUB_REPOSITORY --draft=false --latest
 
       - name: Verify Settings discovery from the previous compatible installation
         shell: pwsh
@@ -347,7 +362,7 @@ jobs:
 
       - name: Return release to draft if online discovery fails
         if: failure() && steps.publish.outcome == 'success'
-        run: gh release edit $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --draft --latest=false
+        run: gh release edit $env:B6H_RELEASE_TAG --repo $env:GITHUB_REPOSITORY --draft --latest=false
 
       - name: Remove ephemeral signing material
         if: always()

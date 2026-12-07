@@ -91,13 +91,18 @@ test('release preparation updates only the UI knowledge version field', () => {
   assert.deepEqual(JSON.parse(updated), { appVersion: '3.0.4', entries: [{ id: 'keep-formatting' }] });
 });
 
-test('production release signing requires explicit manual authorization on a version tag', async () => {
+test('production release signing requires explicit authorization and verifies the immutable version tag', async () => {
   const workflow = await readFile(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
   assert.match(workflow, /^on:\r?\n  workflow_dispatch:/m);
   assert.doesNotMatch(workflow, /^  push:/m);
+  assert.match(workflow, /release_tag:\r?\n\s+description: Existing immutable version tag to build and publish\r?\n\s+required: true\r?\n\s+type: string/);
   assert.match(workflow, /authorize_production_signing:\r?\n\s+description:/);
   assert.match(workflow, /required: true\r?\n\s+default: false\r?\n\s+type: boolean/);
-  assert.match(workflow, /if: \$\{\{ inputs\.authorize_production_signing == true && startsWith\(github\.ref, 'refs\/tags\/v'\) \}\}/);
+  assert.match(workflow, /if: \$\{\{ inputs\.authorize_production_signing == true && startsWith\(inputs\.release_tag, 'v'\) \}\}/);
+  assert.match(workflow, /ref: \$\{\{ inputs\.release_tag \}\}/);
+  assert.match(workflow, /Verify immutable release tag checkout/);
+  assert.doesNotMatch(workflow, /GITHUB_REF_NAME/);
+  assert.doesNotMatch(workflow, /CARGO_TARGET_DIR: src-tauri\/target/);
   assert.match(workflow, /environment: B6H/);
   assert.match(workflow, /secrets\.B6H\s*\}\}/);
   assert.match(workflow, /release-plan\.mjs verify-key/);

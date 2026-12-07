@@ -98,9 +98,11 @@ test('production release signing requires explicit manual authorization on a ver
   assert.match(workflow, /authorize_production_signing:\r?\n\s+description:/);
   assert.match(workflow, /required: true\r?\n\s+default: false\r?\n\s+type: boolean/);
   assert.match(workflow, /if: \$\{\{ inputs\.authorize_production_signing == true && startsWith\(github\.ref, 'refs\/tags\/v'\) \}\}/);
-  assert.match(workflow, /environment: b6h-production-release/);
-  assert.match(workflow, /secrets\.B6H_UPDATE_SIGNING_KEY_B64/);
+  assert.match(workflow, /environment: B6H/);
+  assert.match(workflow, /secrets\.B6H\s*\}\}/);
   assert.match(workflow, /release-plan\.mjs verify-key/);
+  assert.match(workflow, /B6H_UPDATE_TRUST_ROOTS: '\{"b6h-update-ed25519-2026-12":"75efa8fea43d1035f83d1194fcc18d05bb5b429ffcd9e2c789d4626883354918"\}'/);
+  assert.doesNotMatch(workflow, /b6h-update-ed25519-2026-11/);
 });
 
 test('production Frontend packages declare the planned minimum Core version', async () => {

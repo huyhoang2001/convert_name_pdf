@@ -21,9 +21,9 @@ jobs:
     if: ${{ inputs.authorize_production_signing == true && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: windows-latest
     timeout-minutes: 90
-    environment: b6h-production-release
+    environment: B6H
     env:
-      B6H_UPDATE_TRUST_ROOTS: '{"b6h-update-ed25519-2026-11":"db1c5981992f0efc47edd9b9f4d5cc9d9e5a29e655d15d3b71b8d5d569c74b0c"}'
+      B6H_UPDATE_TRUST_ROOTS: '{"b6h-update-ed25519-2026-12":"75efa8fea43d1035f83d1194fcc18d05bb5b429ffcd9e2c789d4626883354918"}'
       CARGO_TARGET_DIR: src-tauri/target
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -58,16 +58,16 @@ jobs:
       - name: Validate signing credential before builds
         shell: pwsh
         env:
-          B6H_UPDATE_SIGNING_KEY_B64: ${{ secrets.B6H_UPDATE_SIGNING_KEY_B64 }}
+          B6H_UPDATE_SIGNING_KEY_B64: ${{ secrets.B6H }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:B6H_UPDATE_SIGNING_KEY_B64)) {
-            throw 'Missing protected environment secret B6H_UPDATE_SIGNING_KEY_B64. See docs/DEVELOPER_RELEASES.md.'
+            throw 'Missing protected environment secret B6H. See docs/DEVELOPER_RELEASES.md.'
           }
           $keyPath = Join-Path $env:RUNNER_TEMP 'b6h-update-signing.pem'
           $publicPath = Join-Path $env:RUNNER_TEMP 'b6h-update-public.pem'
           $bytes = [Convert]::FromBase64String($env:B6H_UPDATE_SIGNING_KEY_B64)
           [IO.File]::WriteAllBytes($keyPath, $bytes)
-          node scripts/release-plan.mjs verify-key --key $keyPath --key-id b6h-update-ed25519-2026-11 --public-output $publicPath
+          node scripts/release-plan.mjs verify-key --key $keyPath --key-id b6h-update-ed25519-2026-12 --public-output $publicPath
           if ($LASTEXITCODE -ne 0) { throw 'Production signing credential verification failed.' }
           "keyPath=$keyPath" >> $env:GITHUB_OUTPUT
           "publicPath=$publicPath" >> $env:GITHUB_OUTPUT
@@ -153,7 +153,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $previousDraft.Trim() -ne 'false') { throw "Base release $env:B6H_BASE_TAG is not a published stable release." }
           gh release download $env:B6H_BASE_TAG --repo $env:GITHUB_REPOSITORY --pattern 'catalog.json' --pattern 'catalog.sig' --pattern 'catalog.json.sha256' --pattern 'catalog.sig.sha256' --dir $previousDir
           if ($LASTEXITCODE -ne 0) { throw 'Could not retrieve the previous signed stable catalog.' }
-          node scripts/update-package.mjs verify-catalog --catalog (Join-Path $previousDir 'catalog.json') --signature (Join-Path $previousDir 'catalog.sig') --key $env:B6H_PUBLIC_KEY --key-id b6h-update-ed25519-2026-11 --packages-dir $previousDir
+          node scripts/update-package.mjs verify-catalog --catalog (Join-Path $previousDir 'catalog.json') --signature (Join-Path $previousDir 'catalog.sig') --key $env:B6H_PUBLIC_KEY --key-id b6h-update-ed25519-2026-12 --packages-dir $previousDir
           if ($LASTEXITCODE -ne 0) { throw 'The previous stable catalog or one of its packages failed verification.' }
           $previousFullCatalog = Join-Path $previousDir 'catalog.json'
           $previousFullSignature = Join-Path $previousDir 'catalog.sig'
@@ -165,7 +165,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Could not retrieve the previous revision catalog.' }
             $previousFullCatalog = Join-Path $previousDir 'catalog-v2.json'
             $previousFullSignature = Join-Path $previousDir 'catalog-v2.sig'
-            node scripts/update-package.mjs verify-catalog --catalog $previousFullCatalog --signature $previousFullSignature --key $env:B6H_PUBLIC_KEY --key-id b6h-update-ed25519-2026-11 --packages-dir $previousDir
+            node scripts/update-package.mjs verify-catalog --catalog $previousFullCatalog --signature $previousFullSignature --key $env:B6H_PUBLIC_KEY --key-id b6h-update-ed25519-2026-12 --packages-dir $previousDir
             if ($LASTEXITCODE -ne 0) { throw 'The previous revision catalog failed verification.' }
           }
           gh release download $env:B6H_BASE_TAG --repo $env:GITHUB_REPOSITORY --pattern 'B6H-*-x64-Setup.exe' --pattern 'B6H-*-x64-Setup.exe.sha256' --dir $previousDir
@@ -181,7 +181,7 @@ jobs:
           if ($env:B6H_FRONTEND_CHANGED -eq 'true') {
             $frontend = Join-Path $releaseDir "B6H-v$env:B6H_VERSION-frontend.b6hupdate"
             $frontendMinimumCore = if ($env:B6H_CORE_CHANGED -eq 'true') { $env:B6H_CORE_VERSION } else { $env:B6H_PREVIOUS_CORE_VERSION }
-            node scripts/update-package.mjs pack --component frontend --input dist/frontend-update --output $frontend --key $env:B6H_SIGNING_KEY --key-id b6h-update-ed25519-2026-11 --channel stable --version $env:B6H_FRONTEND_VERSION --release-id "frontend-v$env:B6H_VERSION" --core $frontendMinimumCore --previous-catalog $previousFullCatalog
+            node scripts/update-package.mjs pack --component frontend --input dist/frontend-update --output $frontend --key $env:B6H_SIGNING_KEY --key-id b6h-update-ed25519-2026-12 --channel stable --version $env:B6H_FRONTEND_VERSION --release-id "frontend-v$env:B6H_VERSION" --core $frontendMinimumCore --previous-catalog $previousFullCatalog
             if ($LASTEXITCODE -ne 0) { throw 'Frontend update package generation failed.' }
           }
 
@@ -198,7 +198,7 @@ jobs:
             New-Item -ItemType Directory -Path $coreInput -Force | Out-Null
             Copy-Item -LiteralPath $setupPath -Destination $coreInputFile
             $core = Join-Path $releaseDir "B6H-v$env:B6H_VERSION-core.b6hupdate"
-            node scripts/update-package.mjs pack --component core --input $coreInput --output $core --key $env:B6H_SIGNING_KEY --key-id b6h-update-ed25519-2026-11 --channel stable --version $env:B6H_CORE_VERSION --release-id "core-v$env:B6H_VERSION" --core $compatibleCore --previous-catalog $previousFullCatalog
+            node scripts/update-package.mjs pack --component core --input $coreInput --output $core --key $env:B6H_SIGNING_KEY --key-id b6h-update-ed25519-2026-12 --channel stable --version $env:B6H_CORE_VERSION --release-id "core-v$env:B6H_VERSION" --core $compatibleCore --previous-catalog $previousFullCatalog
             if ($LASTEXITCODE -ne 0) { throw 'Core update package generation failed.' }
           } else {
             Copy-Item -LiteralPath $previousSetup -Destination (Join-Path $releaseDir $previousSetups[0].Name)
@@ -209,7 +209,7 @@ jobs:
             npm run wordcraft:build
             if ($LASTEXITCODE -ne 0) { throw 'Wordcraft runtime validation failed.' }
             $wordcraft = Join-Path $releaseDir "B6H-v$env:B6H_VERSION-wordcraft.b6hupdate"
-            node scripts/update-package.mjs pack --component wordcraft --input public/wordcraft --output $wordcraft --key $env:B6H_SIGNING_KEY --key-id b6h-update-ed25519-2026-11 --channel stable --version $env:B6H_WORDCRAFT_VERSION --release-id "wordcraft-v$env:B6H_VERSION" --core $compatibleCore --previous-catalog $previousFullCatalog
+            node scripts/update-package.mjs pack --component wordcraft --input public/wordcraft --output $wordcraft --key $env:B6H_SIGNING_KEY --key-id b6h-update-ed25519-2026-12 --channel stable --version $env:B6H_WORDCRAFT_VERSION --release-id "wordcraft-v$env:B6H_VERSION" --core $compatibleCore --previous-catalog $previousFullCatalog
             if ($LASTEXITCODE -ne 0) { throw 'Wordcraft update package generation failed.' }
           }
 
@@ -229,18 +229,18 @@ jobs:
           $legacyComponents = @($legacyPackages | ForEach-Object { if ($_ -match '-(frontend|core|wordcraft)\.b6hupdate$') { $Matches[1] } })
           "legacyComponents=$($legacyComponents -join ',')" >> $env:GITHUB_OUTPUT
           $legacyArgs = if ($legacyPackages.Count) { @('--packages', ($legacyPackages -join ',')) } else { @('--empty') }
-          node scripts/update-package.mjs catalog @legacyArgs --previous-catalog (Join-Path $previousDir 'catalog.json') --previous-signature (Join-Path $previousDir 'catalog.sig') --output $catalog --key $env:B6H_SIGNING_KEY --key-id b6h-update-ed25519-2026-11 --channel stable --base-url $baseUrl
+          node scripts/update-package.mjs catalog @legacyArgs --previous-catalog (Join-Path $previousDir 'catalog.json') --previous-signature (Join-Path $previousDir 'catalog.sig') --output $catalog --key $env:B6H_SIGNING_KEY --key-id b6h-update-ed25519-2026-12 --channel stable --base-url $baseUrl
           if ($LASTEXITCODE -ne 0) { throw 'Production catalog signing failed.' }
-          node scripts/update-package.mjs verify-catalog --catalog $catalog --signature (Join-Path $releaseDir 'catalog.sig') --key $env:B6H_PUBLIC_KEY --key-id b6h-update-ed25519-2026-11 --packages-dir $releaseDir
+          node scripts/update-package.mjs verify-catalog --catalog $catalog --signature (Join-Path $releaseDir 'catalog.sig') --key $env:B6H_PUBLIC_KEY --key-id b6h-update-ed25519-2026-12 --packages-dir $releaseDir
           if ($LASTEXITCODE -ne 0) { throw 'The new signed catalog or one of its packages failed verification.' }
           if ($needsFullCatalog) {
             $legacySequence = (Get-Content -LiteralPath $catalog -Raw | ConvertFrom-Json).sequence
             $previousFullSequence = (Get-Content -LiteralPath $previousFullCatalog -Raw | ConvertFrom-Json).sequence
             $fullSequence = [Math]::Max($legacySequence, $previousFullSequence) + 1
             $fullCatalog = Join-Path $releaseDir 'catalog-v2.json'
-            node scripts/update-package.mjs catalog --packages ($packages -join ',') --previous-catalog $previousFullCatalog --previous-signature $previousFullSignature --sequence $fullSequence --output $fullCatalog --key $env:B6H_SIGNING_KEY --key-id b6h-update-ed25519-2026-11 --channel stable --base-url $baseUrl
+            node scripts/update-package.mjs catalog --packages ($packages -join ',') --previous-catalog $previousFullCatalog --previous-signature $previousFullSignature --sequence $fullSequence --output $fullCatalog --key $env:B6H_SIGNING_KEY --key-id b6h-update-ed25519-2026-12 --channel stable --base-url $baseUrl
             if ($LASTEXITCODE -ne 0) { throw 'Revision catalog signing failed.' }
-            node scripts/update-package.mjs verify-catalog --catalog $fullCatalog --signature (Join-Path $releaseDir 'catalog-v2.sig') --key $env:B6H_PUBLIC_KEY --key-id b6h-update-ed25519-2026-11 --packages-dir $releaseDir
+            node scripts/update-package.mjs verify-catalog --catalog $fullCatalog --signature (Join-Path $releaseDir 'catalog-v2.sig') --key $env:B6H_PUBLIC_KEY --key-id b6h-update-ed25519-2026-12 --packages-dir $releaseDir
             if ($LASTEXITCODE -ne 0) { throw 'Revision catalog verification failed.' }
           }
 
@@ -249,7 +249,7 @@ jobs:
             $expectedHash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             Set-Content -LiteralPath "$($file.FullName).sha256" -Value "$expectedHash *$($file.Name)" -Encoding ascii -Force
           }
-          $lines = @("Release: v$env:B6H_VERSION", "Components: ${{ steps.plan.outputs.components }}", "Update key ID: b6h-update-ed25519-2026-11", 'Package signatures: verified', 'Catalog signature: verified', 'Package payload hashes: verified', 'Installer Authenticode: NotSigned by design')
+          $lines = @("Release: v$env:B6H_VERSION", "Components: ${{ steps.plan.outputs.components }}", "Update key ID: b6h-update-ed25519-2026-12", 'Package signatures: verified', 'Catalog signature: verified', 'Package payload hashes: verified', 'Installer Authenticode: NotSigned by design')
           $evidence = Join-Path $releaseDir 'RELEASE-EVIDENCE.txt'
           Set-Content -LiteralPath $evidence -Value $lines -Encoding utf8
           $evidenceHash = (Get-FileHash -LiteralPath $evidence -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -284,7 +284,7 @@ jobs:
               $text = [Text.Encoding]::ASCII.GetString($data)
               foreach ($marker in $forbidden) { if ($text.Contains($marker)) { throw "Production binary contains test marker '$marker': $binary" } }
               if ([Convert]::ToHexString($data).Contains($testKeyHex)) { throw "Production binary contains the local test trust root: $binary" }
-              if (-not $text.Contains('b6h-update-ed25519-2026-11') -or -not $text.Contains($productionKeyHex)) { throw "Production trust root is missing from $binary" }
+              if (-not $text.Contains('b6h-update-ed25519-2026-12') -or -not $text.Contains($productionKeyHex)) { throw "Production trust root is missing from $binary" }
             }
             if ($setup.Count -ne 1 -or (Get-AuthenticodeSignature $setup[0].FullName).Status -ne 'NotSigned') { throw 'Expected one unsigned lightweight Setup.exe.' }
           }
@@ -323,10 +323,10 @@ jobs:
             $actual = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($expected -ne "$actual *$($file.Name)") { throw "Uploaded checksum mismatch for $($file.Name)." }
           }
-          node scripts/update-package.mjs verify-catalog --catalog (Join-Path $verifyDir 'catalog.json') --signature (Join-Path $verifyDir 'catalog.sig') --key $env:B6H_PUBLIC_KEY --key-id b6h-update-ed25519-2026-11 --packages-dir $verifyDir
+          node scripts/update-package.mjs verify-catalog --catalog (Join-Path $verifyDir 'catalog.json') --signature (Join-Path $verifyDir 'catalog.sig') --key $env:B6H_PUBLIC_KEY --key-id b6h-update-ed25519-2026-12 --packages-dir $verifyDir
           if ($LASTEXITCODE -ne 0) { throw 'Uploaded catalog and packages failed signature/integrity verification.' }
           if (Test-Path -LiteralPath (Join-Path $verifyDir 'catalog-v2.json')) {
-            node scripts/update-package.mjs verify-catalog --catalog (Join-Path $verifyDir 'catalog-v2.json') --signature (Join-Path $verifyDir 'catalog-v2.sig') --key $env:B6H_PUBLIC_KEY --key-id b6h-update-ed25519-2026-11 --packages-dir $verifyDir
+            node scripts/update-package.mjs verify-catalog --catalog (Join-Path $verifyDir 'catalog-v2.json') --signature (Join-Path $verifyDir 'catalog-v2.sig') --key $env:B6H_PUBLIC_KEY --key-id b6h-update-ed25519-2026-12 --packages-dir $verifyDir
             if ($LASTEXITCODE -ne 0) { throw 'Uploaded revision catalog failed signature/integrity verification.' }
           }
 

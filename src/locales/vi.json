@@ -259,6 +259,7 @@
   "copiesRefreshConfirm": "Bỏ các thay đổi Bản sao chưa lưu và tải lại dữ liệu mới nhất từ sổ Excel?",
   "securedRefreshConfirm": "Bỏ các thay đổi Giao dịch bảo đảm chưa lưu và tải lại dữ liệu mới nhất từ sổ Excel?",
   "securedProcessing": "Đang xử lý sổ Excel…",
+  "registerSaving": "Đang lưu sổ Excel…",
   "copiesHeaderDate": "Ngày lập bảng kê",
   "copiesNo": "Số thứ tự",
   "copiesRefNo": "Số tham chiếu",

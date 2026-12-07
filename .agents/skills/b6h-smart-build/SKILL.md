@@ -25,8 +25,9 @@ depend on AGENTS.md; if it conflicts, the skill and DEVELOPER_RELEASES.md win.
 - Frontend-only payload: `npm.cmd run build:frontend-update`.
 - Windows production builds: target x86_64-pc-windows-msvc via
   `npm.cmd run build:installer`. Never use un-targeted `npm.cmd run tauri:build`.
-- Signing key ID: b6h-update-ed25519-2026-11. Verify the key against the compiled
-  public trust root before any build.
+- Signing key ID from v3.0.9 onward: b6h-update-ed25519-2026-12. Verify the key
+  against the compiled public trust root before any build. Never use the retired
+  b6h-update-ed25519-2026-11 identity for new signatures.
 - Inspect package.json and existing scripts before running anything. Do not
   invent script names.
 - Never run cargo clean. Never delete caches, backups, recovery snapshots or user data.
@@ -184,9 +185,8 @@ requirement. Avoid duplicate local and GitHub Actions production builds.
 ==================================================
 Choose exactly ONE route per release:
 A. Verified owner-side local signing: key at
-   %LOCALAPPDATA%\B6H\release-signing\update-private.pem.
-B. Protected GitHub Actions signing: environment b6h-production-release, secret
-   B6H_UPDATE_SIGNING_KEY_B64.
+   %LOCALAPPDATA%\B6H\release-signing\update-private-2026-12.pem.
+B. Protected GitHub Actions signing: environment B6H, secret B6H.
 
 Verify the key against the compiled public trust root before builds. For local
 signing, inspect the documented procedure, scripts, artifact integrity and

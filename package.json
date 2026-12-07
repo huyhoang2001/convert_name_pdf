@@ -29,7 +29,9 @@
     "release:prepare": "node scripts/release-plan.mjs prepare",
     "release:plan": "node scripts/release-plan.mjs plan",
     "wordcraft:webview2-smoke": "node scripts/wordcraft-webview2-smoke.mjs",
-    "test": "node --test \"tests/*.test.mjs\""
+    "test": "node --test \"tests/*.test.mjs\"",
+    "tauri": "tauri",
+    "build:native": "tauri build"
   },
   "dependencies": {
     "@docx-editor.dev/core": "^2.33.0",

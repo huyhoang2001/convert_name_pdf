@@ -313,8 +313,8 @@ async fn save_translation_workbook(
     .await
 }
 #[tauri::command]
-fn export_translation_workbook(file: String, data: String, sheets: serde_json::Value) -> Result<String, String> {
-    workbook::export_translation(&file, &data, &sheets)
+async fn export_translation_workbook(file: String, data: String, sheets: serde_json::Value, app: tauri::AppHandle) -> Result<String, String> {
+    run_workbook(app, move |_| workbook::export_translation(&file, &data, &sheets)).await
 }
 #[tauri::command]
 async fn export_register_workbook(kind: String, file: String, sheets: serde_json::Value, language: String, settings: serde_json::Value, app: tauri::AppHandle) -> Result<String, String> {
@@ -362,7 +362,9 @@ async fn save_secured_workbook(input: serde_json::Value, app: tauri::AppHandle) 
     run_workbook(app, move |state| Ok(workbook::save_secured(state, &input, &storage::selector_settings("secured")?))).await
 }
 #[tauri::command]
-fn export_secured_workbook(file: String, data: String, sheets: serde_json::Value) -> Result<String, String> { workbook::export_secured(&file, &data, &sheets) }
+async fn export_secured_workbook(file: String, data: String, sheets: serde_json::Value, app: tauri::AppHandle) -> Result<String, String> {
+    run_workbook(app, move |_| workbook::export_secured(&file, &data, &sheets)).await
+}
 #[tauri::command]
 async fn new_secured_workbook(file: String, sheets: serde_json::Value, app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     run_workbook(app, move |state| workbook::create(state, "secured", &file, &sheets, &storage::selector_settings("secured")?, "VI")).await

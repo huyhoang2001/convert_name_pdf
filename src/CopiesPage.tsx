@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import customerNameDescriptionData from '../customer_name_description_data.json';
-import { compactReferenceNumbers, compactSortedReferenceNumbers, distributeRows, insertReferenceNumber, inspectSheetReferenceNumbers, nextReferenceNumber } from './copiesSequence';
+import { compactReferenceNumbers, distributeRows, insertReferenceNumber, inspectSheetReferenceNumbers, nextReferenceNumber } from './copiesSequence';
 import { randomCopiesDetails } from './copiesRandom';
 import { useUndoHistory } from './undoHistory';
 import { amountInWords } from './copiesWords';
@@ -27,8 +27,9 @@ type CopiesApi = {
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 function CopiesListDate({ value, onChange, language }: { value: string; onChange: (value: string) => void; language: 'EN' | 'VI' }) {
   const [text, setText] = useState(formatRegisterDate(value));
+  const picker = useRef<HTMLInputElement>(null);
   useEffect(() => { setText(formatRegisterDate(value)); }, [value]);
-  return <span className="copies-list-date-input"><input type="text" inputMode="numeric" placeholder="dd/mm/yyyy" pattern="[0-9]{2}/[0-9]{2}/[0-9]{4}" value={text} onChange={event => { const next = event.target.value; setText(next); const parsed = parseRegisterDate(next); event.target.setCustomValidity(next && !parsed ? 'Enter a valid date as dd/mm/yyyy.' : ''); if (parsed) onChange(parsed); else if (!next) onChange(''); }} /><span className="copies-list-date-button" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M7.5 3.5v3M16.5 3.5v3M4 9h16M7.5 12.5h2m2.5 0h2m2.5 0h.1m-9.1 3h2m2.5 0h2"/></svg></span><input className="copies-list-date-native" type="date" value={value} aria-label={language === 'VI' ? 'Chọn ngày' : 'Choose date'} onChange={event => { const next = event.target.value; setText(formatRegisterDate(next)); onChange(next); }} /></span>;
+  return <span className="copies-list-date-input"><input type="text" inputMode="numeric" placeholder="dd/mm/yyyy" pattern="[0-9]{2}/[0-9]{2}/[0-9]{4}" value={text} onChange={event => { const next = event.target.value; setText(next); const parsed = parseRegisterDate(next); event.target.setCustomValidity(next && !parsed ? 'Enter a valid date as dd/mm/yyyy.' : ''); if (parsed) onChange(parsed); else if (!next) onChange(''); }} /><button className="copies-list-date-button" type="button" aria-label={language === 'VI' ? 'Chọn ngày' : 'Choose date'} title={language === 'VI' ? 'Chọn ngày' : 'Choose date'} onClick={() => { try { picker.current?.showPicker(); } catch { picker.current?.click(); } }}><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M7.5 3.5v3M16.5 3.5v3M4 9h16M7.5 12.5h2m2.5 0h2m2.5 0h.1m-9.1 3h2m2.5 0h2"/></svg></button><input ref={picker} className="copies-list-date-native" type="date" value={value} aria-label={language === 'VI' ? 'Chọn ngày' : 'Choose date'} onChange={event => { const next = event.target.value; setText(formatRegisterDate(next)); onChange(next); }} /></span>;
 }
 const blankSheet = (name = 'Copies'): CopiesSheet => ({ id: crypto.randomUUID(), name, title: 'BẢNG KÊ CHỨNG THỰC BẢN SAO TỪ BẢN CHÍNH - KHÁCH LẺ', address: 'Số 105, Đường Hưng Đạo Vương, Kp. Nam Hà, Phường Trấn Biên, Tp. Đồng Nai', date: today(), rows: [] });
 const amount = (value: string | number) => { const number = Number(String(value).replaceAll(',', '')); return Number.isSafeInteger(number) ? number.toLocaleString('en-US') : String(value || ''); };
@@ -42,6 +43,8 @@ const nextRefNo = (rows: CopiesRow[], sheets: CopiesSheet[], activeId: string) =
 
 function CopiesPage({ api, t, labels = {}, isVisible, language }: { api: CopiesApi; t: (key: string) => string; labels?: Record<string, string>; isVisible: boolean; language: 'EN' | 'VI' }) {
   const [sheets, setSheets] = useState<CopiesSheet[]>([]);
+  const sheetsRef = useRef(sheets);
+  sheetsRef.current = sheets;
   const undo = useUndoHistory<{ sheets: CopiesSheet[]; activeId: string }>();
   const [activeId, setActiveId] = useState(sheets[0]?.id ?? '');
   const [form, setForm] = useState<CopiesRow>(blankRow());
@@ -50,11 +53,12 @@ function CopiesPage({ api, t, labels = {}, isVisible, language }: { api: CopiesA
   const [refAudit, setRefAudit] = useState<ReturnType<typeof inspectSheetReferenceNumbers> | null>(null);
   const [sheetDialog, setSheetDialog] = useState<{ action: 'add' | 'rename'; name: string } | null>(null);
   const [sheetDialogError, setSheetDialogError] = useState('');
-  const [query, setQuery] = useState(''), [fullViewQuery, setFullViewQuery] = useState(''), [fullViewOpen, setFullViewOpen] = useState(false), [file, setFile] = useState(''), [sourceMap, setSourceMap] = useState<Record<string, string>>({}), [dirty, setDirty] = useState(false), [message, setMessage] = useState(''), [error, setError] = useState('');
+  const [query, setQuery] = useState(''), [fullViewQuery, setFullViewQuery] = useState(''), [fullViewOpen, setFullViewOpen] = useState(false), [file, setFile] = useState(''), [sourceMap, setSourceMap] = useState<Record<string, string>>({}), [dirty, setDirty] = useState(false), [saving, setSaving] = useState(false), [message, setMessage] = useState(''), [error, setError] = useState('');
   const active = sheets.find(sheet => sheet.id === activeId), rows = active?.rows ?? [];
   const originalForm = form.id ? rows.find(row => row.id === form.id) : undefined;
   const formDirty = originalForm ? Object.keys(form).some(key => form[key] !== originalForm[key]) : JSON.stringify(form) !== JSON.stringify(blankRow());
   useEffect(() => { markWorkspaceUnsaved('copies', dirty || formDirty); }, [dirty, formDirty]);
+  useEffect(() => () => { if (refreshMessageTimer.current) clearTimeout(refreshMessageTimer.current); }, []);
   const suggestions = autocomplete?.sheetId === activeId ? copiesSuggestions(rows, autocomplete.field, form[autocomplete.field]) : [];
   const selectSuggestion = (field: 'customer' | 'description', value: string) => { setForm(current => ({ ...current, [field]: value })); setAutocomplete(null); };
   const suggestionKeyDown = (event: ReactKeyboardEvent, field: 'customer' | 'description') => {
@@ -72,6 +76,7 @@ function CopiesPage({ api, t, labels = {}, isVisible, language }: { api: CopiesA
   const sheetTablistRef = useRef<HTMLDivElement>(null);
   const saveButtonRef = useRef<HTMLButtonElement>(null);
   const actionsMenuRef = useRef<HTMLDetailsElement>(null);
+  const refreshMessageTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rowVirtualizer = useVirtualizer({ count: visibleRows.length, getScrollElement: () => tableWrapRef.current, estimateSize: () => 82, overscan: 10, getItemKey: index => visibleRows[index].row.id, enabled: isVisible });
   const fullViewRows = useMemo(() => rows.filter(row => !fullViewQuery || Object.values(row).join(' ').toLocaleLowerCase().includes(fullViewQuery.toLocaleLowerCase())), [rows, fullViewQuery]);
   const fullViewVirtualizer = useVirtualizer({ count: fullViewRows.length, getScrollElement: () => fullViewWrapRef.current, estimateSize: () => 82, overscan: 10, getItemKey: index => fullViewRows[index].id, enabled: isVisible && fullViewOpen });
@@ -91,7 +96,6 @@ function CopiesPage({ api, t, labels = {}, isVisible, language }: { api: CopiesA
     const rows = compactReferenceNumbers(source.flatMap(sheet => sheet.rows), removed);
     return distributeRows(source, rows);
   };
-  const compactWorkbookSheets = (source: CopiesSheet[]) => distributeRows(source, compactSortedReferenceNumbers(source.flatMap(sheet => sheet.rows)));
   const deleteRow = (row: CopiesRow) => {
     remember();
     const remaining = sheets.map(sheet => sheet.id === activeId ? { ...sheet, rows: sheet.rows.filter(item => item.id !== row.id) } : sheet);
@@ -119,13 +123,13 @@ function CopiesPage({ api, t, labels = {}, isVisible, language }: { api: CopiesA
   const renameSheet = () => { if (active) { setSheetDialogError(''); setSheetDialog({ action: 'rename', name: active.name }); } };
   const deleteSheet = async () => { try { if (!active || sheets.length < 2 || !(await window.confirm(t('copiesDeleteSheetConfirm')))) return; remember(); const remaining = sheets.filter(sheet => sheet.id !== active.id); setSheets(resequenceSheets(remaining, active.rows)); setActiveId(remaining[0]?.id ?? ''); setForm(blankRow()); markDirty(); } catch (reason) { readError(reason); } };
   const importFile = async (folder?: string) => { try { if (dirty && !(await window.confirm(t('copiesImportConfirm')))) return; const imported = await api.importCopiesWorkbook(folder); if (!imported) return; undo.clear(); setSheets(imported.sheets); setActiveId(imported.sheets[0]?.id ?? ''); setFile(imported.file); setSourceMap(imported.sourceMap); setForm(blankRow()); setDirty(false); setMessage(`${imported.sheets.reduce((sum, sheet) => sum + sheet.rows.length, 0)} ${t('translationImported')}`); setError(''); } catch (reason) { readError(reason); } };
-  const refresh = async () => { if (!file) return; try { if (dirty && !(await window.confirm(t('copiesRefreshConfirm')))) return; const refreshed = await api.refreshCopiesWorkbook(file); const updated = compactWorkbookSheets(refreshed.sheets); await api.saveCopiesWorkbook({ file, sheets: updated, sourceMap: refreshed.sourceMap }); setSheets(updated); setActiveId(updated[0]?.id ?? ''); setSourceMap(Object.fromEntries(updated.map(sheet => [sheet.id, sheet.name]))); setForm(blankRow()); setDirty(false); setMessage(t('copiesRefreshed')); setError(''); } catch (reason) { readError(reason); } };
+  const refresh = async () => { if (!file) return; try { if (dirty && !(await window.confirm(t('copiesRefreshConfirm')))) return; const refreshed = await api.refreshCopiesWorkbook(file); undo.clear(); setSheets(refreshed.sheets); setActiveId(refreshed.sheets[0]?.id ?? ''); setSourceMap(refreshed.sourceMap); setForm(blankRow()); setDirty(false); setMessage(t('copiesRefreshed')); setError(''); if (refreshMessageTimer.current) clearTimeout(refreshMessageTimer.current); const importedCount = refreshed.sheets.reduce((sum, sheet) => sum + sheet.rows.length, 0); refreshMessageTimer.current = setTimeout(() => setMessage(`${importedCount} ${t('translationImported')}`), 5000); } catch (reason) { readError(reason); } };
   const clearCache = async () => { try { if (!(await window.confirm(t('copiesClearCacheConfirm')))) return; await api.clearCopiesCache(); undo.clear(); setSheets([]); setActiveId(''); setFile(''); setSourceMap({}); setForm(blankRow()); setDirty(false); setQuery(''); setMessage(t('copiesCacheCleared')); setError(''); } catch (reason) { readError(reason); } };
-  const save = async () => { if (!sheets.length) return; try { if (file) { await api.saveCopiesWorkbook({ file, sheets, sourceMap }); setSourceMap(Object.fromEntries(sheets.map(sheet => [sheet.id, sheet.name]))); } else { const created = await api.newCopiesWorkbook(sheets); if (!created) return; undo.clear(); setFile(created.file); setSourceMap(created.sourceMap); } setDirty(false); setMessage(t('copiesSaved')); setError(''); } catch (reason) { readError(reason); } };
+  const save = async () => { if (!sheets.length || saving) return; const snapshot = JSON.stringify(sheets); setSaving(true); setMessage(t('registerSaving')); setError(''); try { if (file) { await api.saveCopiesWorkbook({ file, sheets, sourceMap }); setSourceMap(Object.fromEntries(sheets.map(sheet => [sheet.id, sheet.name]))); } else { const created = await api.newCopiesWorkbook(sheets); if (!created) { setMessage(''); return; } undo.clear(); setFile(created.file); setSourceMap(created.sourceMap); } setDirty(JSON.stringify(sheetsRef.current) !== snapshot); setMessage(t('copiesSaved')); setError(''); } catch (reason) { setMessage(''); readError(reason); } finally { setSaving(false); } };
   useEffect(() => { if (!isVisible) return; sheetTablistRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, [activeId, isVisible]);
   useEffect(() => { if (!isVisible) return; const onKeyDown = (event: KeyboardEvent) => { const target = event.target; const isEditing = target instanceof HTMLElement && (target.matches('input, textarea, select') || target.isContentEditable || target.closest('.translation-form') !== null); if (isSheetNavigationShortcut(event, isVisible, isEditing)) { const next = adjacentTabId(sheets.map(sheet => sheet.id), activeId, event.key === 'PageDown' ? 1 : -1); if (next) { event.preventDefault(); setActiveId(next); setForm(blankRow()); } return; } if (!isCopiesSaveShortcut(event)) return; event.preventDefault(); saveButtonRef.current?.click(); }; window.addEventListener('keydown', onKeyDown); return () => window.removeEventListener('keydown', onKeyDown); }, [isVisible, sheets, activeId]);
   useEffect(() => { const close = (event: PointerEvent) => { if (!actionsMenuRef.current?.contains(event.target as Node) && actionsMenuRef.current) actionsMenuRef.current.open = false; }; const escape = (event: KeyboardEvent) => { if (event.key === 'Escape' && actionsMenuRef.current) actionsMenuRef.current.open = false; }; document.addEventListener('pointerdown', close); document.addEventListener('keydown', escape); return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', escape); }; }, []);
-  const createFile = async () => { try { const created = await api.newCopiesWorkbook(sheets); if (!created) return; undo.clear(); setFile(created.file); setSourceMap(created.sourceMap); setDirty(false); setMessage(t('copiesSaved')); setError(''); } catch (reason) { readError(reason); } };
+  const createFile = async () => { if (saving) return; const snapshot = JSON.stringify(sheets); setSaving(true); setMessage(t('registerSaving')); setError(''); try { const created = await api.newCopiesWorkbook(sheets); if (!created) { setMessage(''); return; } undo.clear(); setFile(created.file); setSourceMap(created.sourceMap); setDirty(JSON.stringify(sheetsRef.current) !== snapshot); setMessage(t('copiesSaved')); setError(''); } catch (reason) { setMessage(''); readError(reason); } finally { setSaving(false); } };
   const exportFile = async () => { try { const exported = await api.exportCopiesWorkbook(sheets); if (exported) { setMessage(`${t('copiesExported')} ${exported}`); setError(''); } } catch (reason) { readError(reason); } };
   const submit = (event: FormEvent) => {
     event.preventDefault(); if (!active) return;
@@ -151,13 +155,16 @@ function CopiesPage({ api, t, labels = {}, isVisible, language }: { api: CopiesA
             <summary aria-label={t('signatureActions')} title={t('signatureActions')}>&#8942;</summary>
             <div className="signature-actions-popup">
               <button type="button" onClick={() => { actionsMenuRef.current!.open = false; setForm(blankRow()); }}>{t('translationClear')}</button>
-              <button ref={saveButtonRef} type="button" disabled={!dirty || !active} onClick={() => { actionsMenuRef.current!.open = false; void save(); }}>{t('translationSave')}</button>
+              <button ref={saveButtonRef} type="button" disabled={!dirty || !active || saving} onClick={() => { actionsMenuRef.current!.open = false; void save(); }}>{saving ? t('registerSaving') : t('translationSave')}</button>
               <button type="button" disabled={!sheets.length} onClick={() => { actionsMenuRef.current!.open = false; void exportFile(); }}>{t('translationExport')}</button>
               <button type="button" onClick={() => { actionsMenuRef.current!.open = false; void importFile(); }}>{t('translationImport')}</button>
-              <button type="button" disabled={!sheets.length} onClick={() => { actionsMenuRef.current!.open = false; void createFile(); }}>{t('translationNewWorkbook')}</button>
+              <button type="button" disabled={!sheets.length || saving} onClick={() => { actionsMenuRef.current!.open = false; void createFile(); }}>{t('translationNewWorkbook')}</button>
               <button type="button" onClick={() => { actionsMenuRef.current!.open = false; setForm(current => ({ ...current, ...randomCopiesDetails(customerNameDescriptionData) })); }}>{t('copiesRandomFill')}</button>
               <button type="button" disabled={!sheets.length} onClick={() => { actionsMenuRef.current!.open = false; setRefAudit(inspectSheetReferenceNumbers(sheets)); }}>{t('copiesCheckRefNumbers')}</button>
               <button type="button" disabled={!active} onClick={() => { actionsMenuRef.current!.open = false; setFullViewQuery(''); setFullViewOpen(true); }}>{t('viewFullSizeData')}</button>
+              <button type="button" disabled={!file} onClick={() => { actionsMenuRef.current!.open = false; void refresh(); }}>{t('translationRefresh')}</button>
+              <button type="button" disabled={!undo.canUndo} onClick={() => { actionsMenuRef.current!.open = false; undoChange(); }}>{t('undo')}</button>
+              <button type="button" onClick={() => { actionsMenuRef.current!.open = false; void clearCache(); }}>{t('copiesClearCache')}</button>
             </div>
           </details>
         </div>
@@ -173,9 +180,6 @@ function CopiesPage({ api, t, labels = {}, isVisible, language }: { api: CopiesA
         <div className="copies-detail-grid">
           <div className="copies-description-column">
             <div className="copies-autocomplete"><label className="copies-description"><span>{label('field:description','copiesDescription')}</span><textarea data-chat-field="description" required rows={5} maxLength={20000} value={form.description} role="combobox" aria-autocomplete="list" aria-expanded={autocomplete?.field === 'description' && suggestions.length > 0} aria-controls="copies-description-suggestions" aria-activedescendant={autocomplete?.field === 'description' && suggestions.length ? `copies-description-option-${autocomplete.index}` : undefined} onChange={event => { setForm({ ...form, description: event.target.value }); setAutocomplete({ field: 'description', sheetId: activeId, index: 0 }); }} onKeyDown={event => suggestionKeyDown(event, 'description')} onBlur={() => setAutocomplete(null)} /></label>{autocomplete?.field === 'description' && suggestions.length > 0 && <div id="copies-description-suggestions" className="copies-suggestions" role="listbox" aria-label={label('field:description','copiesDescription')}>{suggestions.map((value, index) => <button key={value} id={`copies-description-option-${index}`} type="button" tabIndex={-1} role="option" aria-selected={index === autocomplete.index} onPointerDown={event => { event.preventDefault(); selectSuggestion('description', value); }} onClick={() => selectSuggestion('description', value)}>{value}</button>)}</div>}</div>
-            <div className="translation-actions copies-actions">
-              <button className="primary-button" type="submit" disabled={!active}>{form.id ? t('copiesUpdate') : t('copiesAdd')}</button>
-            </div>
           </div>
           <div className="copies-number-fields">
             <label className="copies-originals-field"><span>{label('field:quantity','copiesQuantity')}</span><span className="copies-number-control"><button type="button" aria-label="Decrease number of originals" onClick={() => setForm({ ...form, quantity: decrementCopiesCount(form.quantity) })}>&#8722;</button><input data-chat-field="quantity" required type="text" inputMode="numeric" value={form.quantity} onChange={event => /^\d*$/.test(event.target.value) && setForm({ ...form, quantity: event.target.value })} /><button type="button" aria-label="Increase number of originals" onClick={() => setForm({ ...form, quantity: String(Number(form.quantity || 0) + 1) })}>+</button></span></label>
@@ -183,14 +187,16 @@ function CopiesPage({ api, t, labels = {}, isVisible, language }: { api: CopiesA
             <label className="copies-total-field"><span>{label('field:total','copiesTotal')}</span><input data-chat-field="totalAmount" type={form.manualTotal ? 'number' : 'text'} min="0" step="1" inputMode="numeric" value={form.manualTotal ? form.totalAmount : amount(rowTotal(form))} readOnly={!form.manualTotal} onChange={event => setForm({ ...form, totalAmount: event.target.value })} /><span className="copies-total-toggle"><input type="checkbox" checked={Boolean(form.manualTotal)} onChange={event => setForm({ ...form, manualTotal: event.target.checked, totalAmount: event.target.checked ? String(rowTotal(form)) : '' })} />{t('copiesManualTotal')}</span></label>
             {customFields.map(id => <label key={id}><span>{labels[`custom:${id}:label`]}</span><input maxLength={20000} value={String(form[`custom:${id}`] ?? '')} onChange={event => setForm({ ...form, [`custom:${id}`]: event.target.value })} /></label>)}
           </div>
+          <div className="translation-actions copies-actions">
+            <button className="primary-button" type="submit" disabled={!active}>{form.id ? t('copiesUpdate') : t('copiesAdd')}</button>
+            <input className="signature-record-search" value={query} onChange={event => setQuery(event.target.value)} placeholder={t('translationSearch')} aria-label={t('translationSearch')} />
+            <span className="copies-record-count">{rows.length}</span>
+            {message && <span className="copies-import-status" role="status">| {message}</span>}
+          </div>
         </div>
       </form> : <RegisterFolderDropTarget isVisible={isVisible && !file} t={t} onFolderDrop={importFile} onInvalidDrop={() => setError(t('registerDropOneFolder'))} onChooseFile={() => importFile()} />}
       {active && <div className="translation-toolbar">
-         <input value={query} onChange={event => setQuery(event.target.value)} placeholder={t('translationSearch')} aria-label={t('translationSearch')} />
-        <button type="button" className="page-button" disabled={!file} onClick={() => void refresh()}>{t('translationRefresh')}</button>
-        <button type="button" className="page-button" disabled={!undo.canUndo} onClick={undoChange}>{t('undo')}</button>
-        <button type="button" className="page-button" onClick={() => void clearCache()}>{t('copiesClearCache')}</button>
-        <span>{visibleRows.length} / {rows.length}</span>{message && <span role="status">{message}</span>}{error && <span className="copies-inline-error" role="alert">{error}<button type="button" aria-label={t('close')} onClick={() => setError('')}>×</button></span>}
+        {error && <span className="copies-inline-error" role="alert">{error}<button type="button" aria-label={t('close')} onClick={() => setError('')}>×</button></span>}
       </div>}
       {active && <div ref={tableWrapRef} className="translation-table-wrap copies-table-wrap fixed-register-table-wrap">
         <table className="translation-table copies-table"><thead><tr>{[['number','copiesNo'],['refNo','copiesRefNo'],['customer','copiesCustomer'],['description','copiesDescription'],['quantity','copiesQuantity'],['unitPrice','copiesUnitPrice'],['total','copiesTotal']].map(([key,fallback]) => <th key={key}>{labels[`header:${key}`]?.trim() || t(fallback)}</th>)}{customFields.map(id=><th key={id}>{labels[`custom:${id}:header`]}</th>)}<th>{t('translationActions')}</th></tr></thead>

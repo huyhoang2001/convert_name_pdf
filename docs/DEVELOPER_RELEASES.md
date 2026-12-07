@@ -2,17 +2,17 @@
 
 ## Signing identity
 
-Production update signing uses the existing Ed25519 identity `b6h-update-ed25519-2026-11`. Its public key is compiled into B6H and the Update Runner; the matching public key must remain unchanged. The local private key is stored at `%LOCALAPPDATA%\B6H\release-signing\update-private.pem`. Do not print, commit, or attach private key material to release assets. Stable releases must fail closed if the existing key is unavailable or does not match the compiled trust root; never generate a replacement or use test keys.
+Starting with v3.0.9, production update signing uses only Ed25519 identity `b6h-update-ed25519-2026-12` (public key `75efa8fea43d1035f83d1194fcc18d05bb5b429ffcd9e2c789d4626883354918`). New B6H and Update Runner builds trust only this key. The former `b6h-update-ed25519-2026-11` identity is retired and must never sign new packages or catalogs. The local private key is stored at `%LOCALAPPDATA%\B6H\release-signing\update-private-2026-12.pem`. Do not print, commit, copy into the repository, or attach private key material to release assets. Stable releases fail closed if the current key is unavailable or does not match the compiled trust root; never generate a replacement or use test keys.
 
-The production signer runs only when a repository owner manually dispatches the release workflow against a version tag and sets `authorize_production_signing` to `true`. Ordinary tag pushes do not invoke the signer. The job uses the protected `b6h-production-release` GitHub Environment. A repository owner must configure that environment in **Settings > Environments**, require the appropriate release reviewer, and add the existing PEM as environment secret `B6H_UPDATE_SIGNING_KEY_B64` for `huyhoang2001/convert_name_pdf`. On the trusted Windows machine, encode the local key directly into `gh secret set` without displaying it:
+The production signer runs only when a repository owner manually dispatches the release workflow against a version tag and sets `authorize_production_signing` to `true`. Ordinary tag pushes do not invoke the signer. The job uses the protected `B6H` GitHub Environment and its `B6H` secret. The secret must contain this 2026-12 PEM for `huyhoang2001/convert_name_pdf`; if it still contains the retired key, replace it through the owner-approved secure repository procedure before dispatch. On the trusted Windows machine, encode the local key directly into `gh secret set` without displaying it:
 
 ```powershell
-$keyPath = Join-Path $env:LOCALAPPDATA 'B6H\release-signing\update-private.pem'
-[Convert]::ToBase64String([IO.File]::ReadAllBytes($keyPath)) | gh secret set B6H_UPDATE_SIGNING_KEY_B64 --env b6h-production-release --repo huyhoang2001/convert_name_pdf
+$keyPath = Join-Path $env:LOCALAPPDATA 'B6H\release-signing\update-private-2026-12.pem'
+[Convert]::ToBase64String([IO.File]::ReadAllBytes($keyPath)) | gh secret set B6H --env B6H --repo huyhoang2001/convert_name_pdf
 Remove-Variable keyPath
 ```
 
-The workflow requires the explicit dispatch input, then verifies the imported key against the compiled public trust root before any build. The secret is held only by the protected environment and ephemeral runner files; the workflow removes those files at job end. Do not paste the secret into chat, logs, workflow files, or repository files. Local signing remains available using the same protected key when explicitly authorized.
+The workflow requires the explicit dispatch input, then verifies the imported 2026-12 key against the compiled public trust root before any build. The secret is held only by the protected environment and ephemeral runner files; the workflow removes those files at job end. Do not paste the secret into chat, logs, workflow files, or repository files. Local signing remains available using the same protected key when explicitly authorized.
 
 The NSIS Setup is intentionally unsigned by Authenticode. Do not add a paid signing dependency. Release notes and installation instructions disclose the expected Windows unknown-publisher or SmartScreen warning.
 

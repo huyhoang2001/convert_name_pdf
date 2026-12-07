@@ -259,6 +259,7 @@
   "copiesRefreshConfirm": "Discard unsaved Copies changes and reload the latest records from the Excel workbook?",
   "securedRefreshConfirm": "Discard unsaved Secured Transactions changes and reload the latest records from the Excel workbook?",
   "securedProcessing": "Processing workbook…",
+  "registerSaving": "Saving workbook…",
   "copiesHeaderDate": "List date",
   "copiesNo": "No.",
   "copiesRefNo": "Ref. No.",

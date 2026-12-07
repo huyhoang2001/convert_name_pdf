@@ -1,4 +1,5 @@
 use chrono::{Duration, NaiveDate};
+use calamine::{Data, Dimensions, Range, Reader, open_workbook_auto};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use sha2::{Digest, Sha256};
 use serde_json::{Map, Value, json};
@@ -212,6 +213,7 @@ fn cell(sheet: &Worksheet, col: u32, row: u32) -> String {
         .map(|c| c.get_value().into_owned())
         .unwrap_or_default()
 }
+#[cfg(test)]
 fn rows(sheet: &Worksheet) -> Vec<Vec<String>> {
     let mut out = Vec::new();
     for row in 1..=sheet.get_highest_row().min(100_500) {
@@ -301,6 +303,170 @@ fn parse_secured_register(sheet: &Worksheet, settings: &Value) -> Option<Value> 
                 .then_with(|| left["workbookRow"].as_u64().cmp(&right["workbookRow"].as_u64()))
         });
         return Some(json!({"rows":rows,"slots":slots,"duplicateNumbers":duplicate_numbers,"invalidDateCount":invalid_dates,"notes2Available":indexes[9] != usize::MAX}));
+    }
+    None
+}
+fn calamine_indexed_rows(range: &Range<Data>, formulas: &Range<String>) -> Vec<(u32, Vec<String>)> {
+    let mut rows = std::collections::BTreeMap::<u32, Vec<String>>::new();
+    if let Some((start_row, start_col)) = range.start() {
+        for (row, col, value) in range.used_cells() {
+            let (row, col) = (row as u32 + start_row, col as u32 + start_col);
+            if row >= 100_500 || col >= 220 || value.to_string().trim().is_empty() { continue; }
+            let values = rows.entry(row + 1).or_default();
+            if values.len() <= col as usize { values.resize(col as usize + 1, String::new()); }
+            values[col as usize] = value.to_string();
+        }
+    }
+    if let Some((start_row, start_col)) = formulas.start() {
+        for (row, col, formula) in formulas.used_cells() {
+            let (row, col) = (row as u32 + start_row, col as u32 + start_col);
+            if row >= 100_500 || col >= 220 || formula.is_empty() { continue; }
+            rows.entry(row + 1).or_default();
+        }
+    }
+    rows.into_iter().collect()
+}
+fn calamine_range_cell(range: &Range<Data>, row: u32, col: usize) -> String {
+    range.get_value((row - 1, col as u32)).map(ToString::to_string).unwrap_or_default()
+}
+fn calamine_has_cell_content(range: &Range<Data>, formulas: &Range<String>, row: u32, col: usize) -> bool {
+    range.get_value((row - 1, col as u32)).is_some_and(|value| !value.to_string().is_empty())
+        || formulas.get_value((row - 1, col as u32)).is_some_and(|formula| !formula.is_empty())
+}
+fn calamine_merge_span(merges: &[Dimensions], col: u32, row: u32) -> Option<(u32, u32)> {
+    let merge = merges.iter().find(|merge| merge.contains(row - 1, col - 1))?;
+    Some((merge.start.0 + 1, merge.end.0 + 1))
+}
+fn secured_register_columns(range: &Range<Data>, settings: &Value) -> Option<(u32, Vec<usize>)> {
+    for (row, values) in calamine_indexed_rows(range, &Range::empty()) {
+        if let Some(columns) = matching_register("secured", &values, settings) { return Some((row, columns)); }
+    }
+    None
+}
+fn parse_secured_range(range: &Range<Data>, formulas: &Range<String>, merges: &[Dimensions], settings: &Value) -> Option<Value> {
+    let all = calamine_indexed_rows(range, formulas);
+    for (start, (_, header)) in all.iter().enumerate() {
+        let Some(indexes) = matching_register("secured", header, settings) else { continue };
+        let custom_indexes = custom(settings).into_iter().map(|(id, name)| (id, header.iter().position(|value| normalize(value) == normalize(&name)))).collect::<Vec<_>>();
+        let mut rows = Vec::new();
+        let mut slots = Map::new();
+        let mut counts = HashMap::<u32, usize>::new();
+        let mut invalid_dates = 0usize;
+        for (row_number, values) in all.iter().skip(start + 1) {
+            let (row_start, row_end) = calamine_merge_span(merges, indexes[0] as u32 + 1, *row_number).unwrap_or((*row_number, *row_number));
+            if row_start != *row_number { continue; }
+            let number = secured_number(values.get(indexes[0]).map(String::as_str).unwrap_or(""));
+            let business = indexes.iter().skip(1).any(|column| *column != usize::MAX && (*row_number..=row_end).any(|row| calamine_has_cell_content(range, formulas, row, *column)))
+                || custom_indexes.iter().any(|(_, column)| column.is_some_and(|column| (*row_number..=row_end).any(|row| calamine_has_cell_content(range, formulas, row, column))));
+            if !business { if let Some(number) = number { slots.entry(number.to_string()).or_insert(json!(row_number)); } continue; }
+            let mut record = Map::new();
+            record.insert("id".into(), json!(format!("secured-{}", Uuid::new_v4())));
+            for (index, key) in B_KEYS.iter().enumerate() {
+                let column = indexes[index];
+                let raw = if column == usize::MAX { String::new() } else { (*row_number..=row_end).map(|row| calamine_range_cell(range, row, column)).filter(|value| !value.trim().is_empty()).collect::<Vec<_>>().join("\n") };
+                let value = if *key == "date" {
+                    let date = date_text(&raw);
+                    if !raw.trim().is_empty() && date == raw && NaiveDate::parse_from_str(&raw, "%Y-%m-%d").is_err() && raw.parse::<f64>().is_err() { invalid_dates += 1; raw } else { date }
+                } else { raw.trim_end().to_string() };
+                record.insert((*key).into(), json!(value));
+            }
+            if let Some(number) = number { *counts.entry(number).or_default() += 1; }
+            record.insert("workbookRow".into(), json!(row_number));
+            record.insert("workbookRowEnd".into(), json!(row_end));
+            for (id, column) in &custom_indexes {
+                let value = column.map(|col| calamine_range_cell(range, *row_number, col)).unwrap_or_default();
+                record.insert(format!("custom:{id}"), json!(value));
+            }
+            rows.push(Value::Object(record));
+        }
+        let duplicate_numbers = counts.into_iter().filter_map(|(number, count)| (count > 1).then_some(number)).collect::<Vec<_>>();
+        rows.sort_by(|left, right| secured_number(&string(left, "number")).unwrap_or(u32::MAX).cmp(&secured_number(&string(right, "number")).unwrap_or(u32::MAX)).then_with(|| left["workbookRow"].as_u64().cmp(&right["workbookRow"].as_u64())));
+        return Some(json!({"rows":rows,"slots":slots,"duplicateNumbers":duplicate_numbers,"invalidDateCount":invalid_dates,"notes2Available":indexes[9] != usize::MAX}));
+    }
+    None
+}
+fn calamine_has_business_value(range: &Range<Data>, formulas: &Range<String>, row: u32, col: usize) -> bool {
+    formulas.get_value((row - 1, col as u32)).is_none_or(String::is_empty)
+        && range.get_value((row - 1, col as u32)).is_some_and(|value| !value.to_string().trim().is_empty())
+}
+fn parse_register_calamine(kind: &str, range: &Range<Data>, formulas: &Range<String>, merges: &[Dimensions], settings: &Value) -> Option<Value> {
+    let all = calamine_indexed_rows(range, formulas);
+    let keys: &[&str] = if kind == "translation" { &T_KEYS } else { &S_KEYS };
+    for (header_row, header) in &all {
+        let Some(indexes) = matching_register(kind, header, settings) else { continue };
+        let custom_indexes = custom(settings).into_iter().map(|(id, name)| (id, header.iter().position(|value| normalize(value) == normalize(&name)))).collect::<Vec<_>>();
+        let mut records = Vec::new();
+        let mut stt_counts = HashMap::<u32, usize>::new();
+        let mut allocation_max = 0;
+        for (row_number, row) in all.iter().filter(|(row, _)| row > header_row) {
+            let (row_start, row_end) = calamine_merge_span(merges, indexes[0] as u32 + 1, *row_number).unwrap_or((*row_number, *row_number));
+            if row_start != *row_number { continue; }
+            let stt_raw = row.get(indexes[0]).map(String::as_str).unwrap_or("");
+            let stt = numeric_stt(stt_raw);
+            if let Some(stt) = stt { *stt_counts.entry(stt).or_default() += 1; allocation_max = allocation_max.max(stt); }
+            let business = if kind == "signature" {
+                indexes.iter().enumerate().any(|(i, index)| i > 0 && (*row_number..=row_end).any(|r| calamine_has_business_value(range, formulas, r, *index)))
+                    || custom_indexes.iter().any(|(_, index)| index.is_some_and(|col| (*row_number..=row_end).any(|r| calamine_has_business_value(range, formulas, r, col))))
+            } else {
+                indexes.iter().enumerate().any(|(i, index)| i > 0 && !row.get(*index).unwrap_or(&String::new()).trim().is_empty())
+                    || custom_indexes.iter().any(|(_, index)| index.is_some_and(|col| (*row_number..=row_end).any(|r| calamine_has_business_value(range, formulas, r, col))))
+            };
+            if !business { continue; }
+            let mut record = Map::new();
+            record.insert("id".into(), json!(format!("{}-{}", if kind == "translation" { "row" } else { "signature" }, Uuid::new_v4())));
+            for (index, key) in keys.iter().enumerate() {
+                let raw = if kind == "signature" && *key == "person" {
+                    (*row_number..=row_end).map(|row| calamine_range_cell(range, row, indexes[index])).filter(|value| !value.trim().is_empty()).collect::<Vec<_>>().join("\n\n")
+                } else { row.get(indexes[index]).cloned().unwrap_or_default() };
+                let value = if *key == "date" { date_text(&raw) }
+                    else if kind == "signature" && *key == "document" { raw.to_uppercase() }
+                    else if kind == "translation" && *key == "number" { numeric_stt(&raw).map(|number| format!("{number:02}")).unwrap_or(raw) }
+                    else { raw };
+                record.insert((*key).into(), json!(value));
+            }
+            record.insert("workbookRow".into(), json!(row_number));
+            record.insert("workbookRowEnd".into(), json!(row_end));
+            for (id, index) in &custom_indexes {
+                record.insert(format!("custom:{id}"), json!(index.map(|column| row.get(column).cloned().unwrap_or_default()).unwrap_or_default()));
+            }
+            records.push(Value::Object(record));
+        }
+        let duplicates = stt_counts.into_iter().filter_map(|(stt, count)| (count > 1).then_some(stt)).collect::<Vec<_>>();
+        return Some(json!({"rows":records,"allocationMax":allocation_max,"duplicateNumbers":duplicates}));
+    }
+    None
+}
+fn parse_copies_calamine(name: &str, range: &Range<Data>, settings: &Value) -> Option<Value> {
+    let all = calamine_indexed_rows(range, &Range::empty()).into_iter().filter(|(_, row)| row.iter().any(|value| !value.is_empty())).collect::<Vec<_>>();
+    for (start, (_, header)) in all.iter().enumerate().take(20) {
+        let mut indexes = Vec::new();
+        for (i, key) in C_KEYS.iter().enumerate() {
+            let aliases = C_ALIASES[i].iter().map(|value| value.to_string()).chain(settings.get(format!("header:{key}")).and_then(Value::as_str).map(str::to_string));
+            if let Some(index) = header.iter().position(|value| aliases.clone().any(|alias| normalize(value) == normalize(&alias))) { indexes.push(index); } else { break; }
+        }
+        if indexes.len() != C_KEYS.len() { continue; }
+        let custom_indexes = custom(settings).into_iter().map(|(id, name)| (id, header.iter().position(|value| normalize(value) == normalize(&name)))).collect::<Vec<_>>();
+        let mut records = Vec::new();
+        for (_, row) in all.iter().skip(start + 1) {
+            let seq = row.get(indexes[0]).map(String::as_str).unwrap_or("");
+            if seq.is_empty() || !seq.bytes().all(|byte| byte.is_ascii_digit()) { continue; }
+            let get = |i: usize| row.get(indexes[i]).cloned().unwrap_or_default();
+            let quantity = get(4).replace(',', "");
+            let unit = get(5).replace(',', "");
+            let total = get(6).replace(',', "");
+            if get(2).is_empty() && get(3).is_empty() && quantity.is_empty() && unit.is_empty() { continue; }
+            let calculated = (quantity.parse::<u64>().unwrap_or(0).saturating_mul(unit.parse::<u64>().unwrap_or(0)) + 1) / 2 * 10000;
+            let mut record = json!({"id":format!("copy-{}",Uuid::new_v4()),"refNo":get(1).replace(',',""),"customer":get(2),"description":get(3),"quantity":quantity,"unitPrice":unit,"totalAmount":total,"manualTotal":!get(6).is_empty()&&get(6).replace(',',"").parse::<u64>().unwrap_or(0)!=calculated});
+            for (id, index) in &custom_indexes { record[format!("custom:{id}")] = json!(index.and_then(|column| row.get(column)).cloned().unwrap_or_default()); }
+            records.push(record);
+        }
+        let first = calamine_range_cell(range, 2, 0);
+        let date = regex::Regex::new(r"(?i)(\d{1,2})\s*(?:tháng|[/-])\s*(\d{1,2})\s*(?:năm|[/-])\s*(\d{4})")
+            .unwrap().captures(&first).map(|matched| format!("{}-{:0>2}-{:0>2}", &matched[3], &matched[2], &matched[1]))
+            .unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
+        let address_row = if normalize(&calamine_range_cell(range, 3, 0)).starts_with(&normalize("Tên doanh nghiệp:")) { 4 } else { 3 };
+        let address = calamine_range_cell(range, address_row, 0).trim_start_matches("Địa chỉ: ").to_string();
+        return Some(json!({"name":name,"title":calamine_range_cell(range, 1, 0),"address":address,"date":date,"rows":records}));
     }
     None
 }
@@ -628,6 +794,7 @@ pub fn parse_translation_rows(
     }
     Ok(Some(json!(result)))
 }
+#[cfg(test)]
 fn parse_copies(sheet: &Worksheet, settings: &Value) -> Option<Value> {
     let all = rows(sheet);
     for (start, header) in all.iter().enumerate().take(20) {
@@ -792,6 +959,34 @@ fn load_secured(file: &Path) -> Result<xlsx::structs::Spreadsheet, String> {
     let _ = fs::remove_file(temp);
     result
 }
+fn read_register_sheets(file: &Path, kind: &str, settings: &Value) -> Result<Vec<(String, Value)>, String> {
+    let workbook = open_workbook_auto(file).map_err(|error| error.to_string())?;
+    let calamine::Sheets::Xlsx(mut workbook) = workbook else { return Err("This file could not be read as an Excel .xlsx workbook.".into()); };
+    let mut sheets = Vec::new();
+    for name in workbook.sheet_names() {
+        let range = workbook.worksheet_range(&name).map_err(|error| error.to_string())?;
+        let (formulas, merges) = if kind == "copies" { (Range::empty(), Vec::new()) }
+            else { (workbook.worksheet_formula(&name).map_err(|error| error.to_string())?, workbook.merge_cells_by_sheet_name(&name).map_err(|error| error.to_string())?) };
+        let parsed = match kind {
+            "secured" => parse_secured_range(&range, &formulas, &merges, settings),
+            "copies" => parse_copies_calamine(&name, &range, settings),
+            "signature" | "translation" => parse_register_calamine(kind, &range, &formulas, &merges, settings),
+            _ => None,
+        };
+        if let Some(parsed) = parsed { sheets.push((name, parsed)); }
+    }
+    Ok(sheets)
+}
+fn secured_layouts_exist(file: &Path, requested: &HashSet<String>, settings: &Value) -> Result<bool, String> {
+    let workbook = open_workbook_auto(file).map_err(|error| error.to_string())?;
+    let calamine::Sheets::Xlsx(mut workbook) = workbook else { return Ok(false); };
+    let mut pending = requested.clone();
+    for name in workbook.sheet_names().into_iter().filter(|name| requested.contains(name)) {
+        let range = workbook.worksheet_range(&name).map_err(|error| error.to_string())?;
+        if secured_register_columns(&range, settings).is_some() { pending.remove(&name); }
+    }
+    Ok(pending.is_empty())
+}
 fn strip_empty_cells(xml: &[u8]) -> Result<Vec<u8>, String> {
     use quick_xml::{events::Event, Reader, Writer};
     let mut reader = Reader::from_reader(Cursor::new(xml));
@@ -915,28 +1110,16 @@ pub fn import(state: &State, kind: &str, file: &str, settings: &Value) -> Result
     let path = resolve_import_file(file)?;
     let path = fs::canonicalize(path).map_err(|e| e.to_string())?;
     let source_zone = zone_identifier(&path)?.map(|bytes| BASE64.encode(bytes));
-    let book = if kind == "secured" { load_secured(&path)? } else { load(&path)? };
     let mut sheets = Vec::new();
     let mut source = Map::new();
-    for sheet in book.get_sheet_collection() {
-        let parsed = if kind == "copies" {
-            parse_copies(sheet, settings)
-        } else {
-            parse_register(kind, sheet, settings)
-        };
-        if let Some(value) = parsed {
-            let id = format!("{kind}-sheet-{}", Uuid::new_v4());
-            let mut register = value.as_object().cloned().unwrap_or_else(|| {
-                let mut map = Map::new();
-                map.insert("rows".into(), value);
-                map
-            });
-            register.insert("id".into(), json!(id));
-            register.insert("name".into(), json!(sheet.get_name()));
-            if let Some(zone) = &source_zone { register.insert("sourceZoneIdentifier".into(), json!(zone)); }
-            source.insert(id, json!(sheet.get_name()));
-            sheets.push(Value::Object(register));
-        }
+    for (name, value) in read_register_sheets(&path, kind, settings)? {
+        let id = format!("{kind}-sheet-{}", Uuid::new_v4());
+        let mut register = value.as_object().cloned().unwrap_or_else(|| { let mut map = Map::new(); map.insert("rows".into(), value); map });
+        register.insert("id".into(), json!(id));
+        register.insert("name".into(), json!(name));
+        if let Some(zone) = &source_zone { register.insert("sourceZoneIdentifier".into(), json!(zone)); }
+        source.insert(id, json!(name));
+        sheets.push(Value::Object(register));
     }
     if sheets.is_empty() {
         return Err(format!("No {kind} register sheets were found."));
@@ -958,12 +1141,20 @@ pub fn resume_import(state: &State, kind: &str, file: &str, source: &Value, revi
     if workbook_hash(&path)? != revision { return Err("The workbook changed outside B6H. Refresh it before saving.".into()); }
     let source = source.as_object().ok_or("Invalid register source map.")?;
     if source.is_empty() { return Err("Invalid register source map.".into()); }
-    let book = if kind == "secured" { load_secured(&path)? } else { load(&path)? };
     let mut names = HashSet::new();
     let mut imported = HashMap::new();
+    let mut requested = HashSet::new();
+    for name in source.values() {
+        let name = name.as_str().ok_or("Invalid register source map.")?;
+        if !names.insert(name.to_lowercase()) { return Err("The imported workbook layout changed. Refresh it before saving.".into()); }
+        requested.insert(name.to_string());
+    }
+    if kind == "secured" && !secured_layouts_exist(&path, &requested, settings)? { return Err("The imported workbook layout changed. Refresh it before saving.".into()); }
+    let book = if kind != "secured" { Some(load(&path)?) } else { None };
     for (id, name) in source {
         let name = name.as_str().ok_or("Invalid register source map.")?;
-        if id.is_empty() || !names.insert(name.to_lowercase()) || book.get_sheet_by_name(name).and_then(|sheet| register_columns(sheet, kind, settings)).is_none() { return Err("The imported workbook layout changed. Refresh it before saving.".into()); }
+        let layout_exists = kind == "secured" || book.as_ref().and_then(|book| book.get_sheet_by_name(name)).and_then(|sheet| register_columns(sheet, kind, settings)).is_some();
+        if id.is_empty() || !layout_exists { return Err("The imported workbook layout changed. Refresh it before saving.".into()); }
         imported.insert(id.clone(), name.to_string());
     }
     state.imported.lock().map_err(|error| error.to_string())?.insert(path, (kind.into(), imported, revision.into()));
@@ -1422,6 +1613,14 @@ mod tests {
         sheet.get_sheet_views_mut().add_sheet_view_list_mut(view);
         xlsx::writer::xlsx::write(&book, file).unwrap();
     }
+    fn canonicalize_import(value: &mut Value) {
+        match value {
+            Value::Array(values) => values.iter_mut().for_each(canonicalize_import),
+            Value::Object(values) => { values.remove("id"); values.values_mut().for_each(canonicalize_import); }
+            Value::String(text) => *text = text.replace("\r\n", "\n").replace('\r', "\n"),
+            _ => {}
+        }
+    }
     fn mark_secured_array_formula(file: &Path) {
         use std::io::Read;
         use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
@@ -1503,6 +1702,72 @@ mod tests {
         let sheet = reopened.get_sheet_by_name("THÁNG 6-26").unwrap();
         assert!(!sheet.get_conditional_formatting_collection().iter().flat_map(|format| format.get_conditional_collection()).any(|rule| rule.get_formula().is_some_and(|formula| formula.get_address_str() == DUPLICATE_STT_FORMAT_MARKER)));
         assert_eq!(reopened.get_sheet_by_name("Sheet1").unwrap().get_value("A1"), "Keep cover");
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn secured_calamine_reader_matches_existing_register_payload() {
+        let root = std::env::temp_dir().join(format!("b6h-secured-reader-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let file = root.join("register.xlsx");
+        secured_fixture(&file);
+        let previous = load_secured(&file).unwrap();
+        let old = previous.get_sheet_collection().iter().find_map(|sheet| parse_secured_register(sheet, &json!({}))).unwrap();
+        let new = read_register_sheets(&file, "secured", &json!({})).unwrap().into_iter().next().unwrap().1;
+        let mut old = old;
+        let mut new = new;
+        for rows in [old["rows"].as_array_mut().unwrap(), new["rows"].as_array_mut().unwrap()] {
+            for row in rows { row.as_object_mut().unwrap().remove("id"); }
+        }
+        assert_eq!(old, new);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn calamine_register_parsers_match_previous_import_payloads() {
+        let root = std::env::temp_dir().join(format!("b6h-calamine-registers-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let settings = json!({});
+
+        let signature_file = root.join("signature.xlsx");
+        signature_fixture(&signature_file, false);
+        let old_book = load(&signature_file).unwrap();
+        let old = parse_register("signature", old_book.get_sheet_by_name("Register").unwrap(), &settings).unwrap();
+        let mut new = read_register_sheets(&signature_file, "signature", &settings).unwrap().remove(0).1;
+        let mut old = old;
+        canonicalize_import(&mut old);
+        canonicalize_import(&mut new);
+        assert_eq!(old, new);
+
+        let translation_file = root.join("translation.xlsx");
+        let mut book = xlsx::new_file_empty_worksheet();
+        let sheet = book.new_sheet("2026").unwrap();
+        for (column, header) in header_candidates("translation", &settings, "EN").iter().enumerate() { set_cell(sheet, column as u32 + 1, 2, header, false); }
+        set_cell(sheet, 1, 3, "01", false); set_cell(sheet, 2, 3, "15/08/2026", false); set_cell(sheet, 3, 3, "First\r\ncontinued", false);
+        set_cell(sheet, 1, 5, "03", false); set_cell(sheet, 2, 5, "2026-08-17", false); set_cell(sheet, 3, 5, "Third", false);
+        xlsx::writer::xlsx::write(&book, &translation_file).unwrap();
+        let old_book = load(&translation_file).unwrap();
+        let old = parse_register("translation", old_book.get_sheet_by_name("2026").unwrap(), &settings).unwrap();
+        let mut new = read_register_sheets(&translation_file, "translation", &settings).unwrap().remove(0).1;
+        let mut old = old;
+        canonicalize_import(&mut old);
+        canonicalize_import(&mut new);
+        assert_eq!(old, new);
+
+        let copies_file = root.join("copies.xlsx");
+        let mut book = xlsx::new_file_empty_worksheet();
+        let sheet = book.new_sheet("Copies").unwrap();
+        set_cell(sheet, 1, 1, "Copy register", false); set_cell(sheet, 1, 2, "15/08/2026", false); set_cell(sheet, 1, 3, "Địa chỉ: Main", false);
+        for (column, header) in header_candidates("copies", &settings, "VI").iter().enumerate() { set_cell(sheet, column as u32 + 1, 5, header, false); }
+        set_cell(sheet, 1, 6, "1", false); set_cell(sheet, 3, 6, "Customer", false); set_cell(sheet, 4, 6, "First\r\ncontinued", false);
+        set_cell(sheet, 5, 6, "1", false); set_cell(sheet, 6, 6, "10000", false);
+        sheet.get_cell_mut("G6").set_formula("SUM(5000)").set_formula_result_default("5000");
+        xlsx::writer::xlsx::write(&book, &copies_file).unwrap();
+        let old_book = load(&copies_file).unwrap();
+        let old = parse_copies(old_book.get_sheet_by_name("Copies").unwrap(), &settings).unwrap();
+        let mut new = read_register_sheets(&copies_file, "copies", &settings).unwrap().remove(0).1;
+        let mut old = old;
+        canonicalize_import(&mut old);
+        canonicalize_import(&mut new);
+        assert_eq!(old, new);
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

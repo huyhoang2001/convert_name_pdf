@@ -1378,6 +1378,13 @@ mod tests {
         assert!(validate_labels(&json!({"companyName":"name"}), Some("translation")).is_err());
     }
     #[test]
+    fn workbook_export_settings_validate_labels_and_supply_legacy_copies_defaults() {
+        let settings = validate_workbook_export_settings("copies", json!({"header:number":"Entry"})).unwrap();
+        assert_eq!(settings["companyName"], COPIES_COMPANY_NAME);
+        assert!(validate_workbook_export_settings("secured", json!({"field:unknown":"bad"})).is_err());
+        assert!(validate_workbook_export_settings("other", json!({})).is_err());
+    }
+    #[test]
     fn legacy_json_is_backed_up_before_first_write() {
         let dir = std::env::temp_dir().join(format!("b6h-settings-{}", Uuid::new_v4()));
         fs::create_dir(&dir).unwrap();
@@ -1858,6 +1865,16 @@ fn validate_labels(value: &Value, selector: Option<&str>) -> Result<(), String> 
 }
 pub fn signature_settings() -> Result<Value, String> {
     read("signature-settings.json")
+}
+pub fn validate_workbook_export_settings(kind: &str, mut value: Value) -> Result<Value, String> {
+    let selector = match kind {
+        "signature" => None,
+        "translation" | "copies" | "secured" => Some(kind),
+        _ => return Err("Invalid selector".into()),
+    };
+    if kind == "copies" { copies_defaults(&mut value); }
+    validate_labels(&value, selector)?;
+    Ok(value)
 }
 pub fn save_signature_settings(value: Value) -> Result<Value, String> {
     validate_labels(&value, None)?;

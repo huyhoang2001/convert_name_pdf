@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type en from './locales/en.json';
 import { checkMessageKey, storageSelectors, type DestinationKind } from './storageSelectors';
-import { WordSettingsPanel } from './word/WordWorkspace';
+const WordSettingsPanel = lazy(() => import('./word/WordWorkspace').then(({ WordSettingsPanel }) => ({ default: WordSettingsPanel })));
 
 type T = (key: keyof typeof en) => string;
 type Dirs = { backup: string; output: string };
@@ -157,7 +157,7 @@ export default function StorageManager({ t }: { t: T }) {
         id="storage-panel"
         aria-labelledby={`storage-tab-${selector.id}`}
       >
-        {selector.id === 'word' ? <WordSettingsPanel t={t} /> : selector.fields.length === 0 ? (
+        {selector.id === 'word' ? <Suspense fallback={<p role="status">{t('wordLoading')}</p>}><WordSettingsPanel t={t} /></Suspense> : selector.fields.length === 0 ? (
           <div className="storage-card empty-card">
             <div className="storage-card-header">
               <div className="storage-card-icon" aria-hidden="true">

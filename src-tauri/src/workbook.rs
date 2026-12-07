@@ -1292,6 +1292,48 @@ mod tests {
     }
 
     #[test]
+    fn translation_export_uses_bounded_register_formatting_and_preserves_stt_gaps() {
+        let root = std::env::temp_dir().join(format!("b6h-translation-export-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let file = root.join("translation.xlsx");
+        let sheets = json!([{"id":"sheet","name":"2026","allocationMax":4,"rows":[
+            {"id":"one","number":"1","date":"2026-12-01","person":"Mixed Case","document":"Document","languages":"English - Vietnamese","certifier":"Signer","copies":"1","fee":"25000","notes":"Line 1\nLine 2"},
+            {"id":"duplicate","number":"1","date":"2026-12-02","person":"Second","document":"Document","languages":"English - Vietnamese","certifier":"Signer","copies":"1","fee":"25000","notes":""}
+        ]}]);
+        export_register(&file.to_string_lossy(), "translation", &sheets, &json!({}), "VI").unwrap();
+        let book = load(&file).unwrap();
+        let sheet = book.get_sheet_by_name("2026").unwrap();
+        assert_eq!(sheet.get_value("C2"), "MIXED CASE");
+        assert_eq!(sheet.get_value("I2"), "LINE 1\nLINE 2");
+        assert_eq!(sheet.get_value("A4"), "04");
+        assert_eq!(*sheet.get_style((3, 2)).get_font().unwrap().get_size(), 14.0);
+        assert_eq!(sheet.get_style((2, 2)).get_number_format().unwrap().get_format_code(), "dd/mm/yyyy");
+        assert!(sheet.get_conditional_formatting_collection().iter().flat_map(|format| format.get_conditional_collection()).any(|rule| rule.get_formula().is_some_and(|formula| formula.get_address_str() == DUPLICATE_STT_FORMAT_MARKER)));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn signature_export_preserves_text_rules_and_duplicate_highlighting() {
+        let root = std::env::temp_dir().join(format!("b6h-signature-export-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let file = root.join("signature.xlsx");
+        let sheets = json!([{"id":"sheet","name":"Register","rows":[
+            {"id":"one","number":"7","date":"2026-12-01","person":"Mixed Case","document":"Document","certifier":"Signer","copies":"1","fee":"25000","notes":"Line 1\nLine 2"},
+            {"id":"duplicate","number":"7","date":"2026-12-02","person":"Second","document":"Another","certifier":"Signer","copies":"1","fee":"25000","notes":""}
+        ]}]);
+        export_register(&file.to_string_lossy(), "signature", &sheets, &json!({}), "EN").unwrap();
+        let book = load(&file).unwrap();
+        let sheet = book.get_sheet_by_name("Register").unwrap();
+        assert_eq!(sheet.get_value("C2"), "Mixed Case");
+        assert_eq!(sheet.get_value("D2"), "DOCUMENT");
+        assert_eq!(sheet.get_value("H2"), "Line 1\nLine 2");
+        assert_eq!(*sheet.get_style((3, 2)).get_font().unwrap().get_size(), 14.0);
+        assert_eq!(sheet.get_style((2, 2)).get_number_format().unwrap().get_format_code(), "dd/mm/yyyy");
+        assert!(sheet.get_conditional_formatting_collection().iter().flat_map(|format| format.get_conditional_collection()).any(|rule| rule.get_formula().is_some_and(|formula| formula.get_address_str() == DUPLICATE_STT_FORMAT_MARKER)));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn secured_import_strips_only_empty_styled_cells() {
         let xml = br#"<worksheet><sheetData><row r="1"><c r="A1" s="4"/><c r="A2" s="4"></c><c r="B2" t="s"><v>2</v></c><c r="C2"><f>1+1</f><v>2</v></c></row></sheetData></worksheet>"#;
         let cleaned = String::from_utf8(strip_empty_cells(xml).unwrap()).unwrap();
@@ -3011,17 +3053,7 @@ pub fn create(
     if path.exists() {
         return Err("A file already exists at that location.".into());
     }
-    let sheets = sheets.as_array().ok_or("Invalid register sheets")?;
-    if sheets.is_empty() || sheets.len() > 255 {
-        return Err("Invalid register sheets".into());
-    }
-    let mut book = xlsx::new_file_empty_worksheet();
-    if kind == "copies" {
-        append_copies(&mut book, sheets, settings)?
-    } else {
-        append_register(&mut book, kind, sheets, settings, language)?
-    }
-    let zone = sheets.iter().find_map(|sheet| sheet.get("sourceZoneIdentifier").and_then(Value::as_str)).map(|value| BASE64.decode(value).map_err(|_| "Invalid source workbook security provenance.".to_string())).transpose()?;
+    let (book, zone, sheets) = build_register_book(kind, sheets, settings, language)?;
     write_new(&book, &path, zone.as_deref())?;
     let source: Map<String, Value> = sheets
         .iter()
@@ -3041,6 +3073,40 @@ pub fn create(
     );
     let row_locators: Map<String, Value> = if kind == "signature" || kind == "translation" || kind == "secured" { sheets.iter().flat_map(|sheet| sheet.get("rows").and_then(Value::as_array).into_iter().flatten().enumerate().map(|(index, row)| (string(row, "id"), json!(index + 2)))).collect() } else { Map::new() };
     Ok(json!({"file":file,"sourceMap":source,"rowLocators":row_locators,"revision":revision}))
+}
+pub fn export_register(file: &str, kind: &str, sheets: &Value, settings: &Value, language: &str) -> Result<String, String> {
+    let path = valid_file(file)?;
+    if path.exists() {
+        return Err("A file already exists at that location.".into());
+    }
+    let (mut book, zone, rows) = build_register_book(kind, sheets, settings, language)?;
+    match kind {
+        "translation" => apply_translation_rules_to_sheets(&mut book, rows, settings),
+        "secured" => apply_secured_rules_to_sheets(&mut book, rows, settings),
+        "signature" => for register in rows {
+            if let Some(sheet) = book.get_sheet_by_name_mut(&string(register, "name")) {
+                let last_column = sheet.get_highest_column();
+                apply_duplicate_stt_rules(sheet, 1, 1, last_column);
+            }
+        },
+        _ => {}
+    }
+    write_new(&book, &path, zone.as_deref())?;
+    Ok(path.to_string_lossy().into_owned())
+}
+fn build_register_book<'a>(kind: &str, sheets: &'a Value, settings: &Value, language: &str) -> Result<(xlsx::structs::Spreadsheet, Option<Vec<u8>>, &'a [Value]), String> {
+    let sheets = sheets.as_array().ok_or("Invalid register sheets")?;
+    if sheets.is_empty() || sheets.len() > 255 {
+        return Err("Invalid register sheets".into());
+    }
+    let mut book = xlsx::new_file_empty_worksheet();
+    if kind == "copies" {
+        append_copies(&mut book, sheets, settings)?
+    } else {
+        append_register(&mut book, kind, sheets, settings, language)?
+    }
+    let zone = sheets.iter().find_map(|sheet| sheet.get("sourceZoneIdentifier").and_then(Value::as_str)).map(|value| BASE64.decode(value).map_err(|_| "Invalid source workbook security provenance.".to_string())).transpose()?;
+    Ok((book, zone, sheets))
 }
 fn register_columns(sheet: &Worksheet, kind: &str, settings: &Value) -> Option<(u32, Vec<usize>, Vec<(String, Option<usize>)>)> {
     let all = if kind == "secured" { secured_indexed_rows(sheet) } else { indexed_rows(sheet) };
@@ -3174,6 +3240,9 @@ fn apply_translation_excel_rules(sheet: &mut Worksheet, number_column: u32, head
         }
     }
 
+    apply_duplicate_stt_rules(sheet, number_column, header_row, last_column);
+}
+fn apply_duplicate_stt_rules(sheet: &mut Worksheet, number_column: u32, header_row: u32, last_column: u32) {
     let mut formatting = sheet.get_conditional_formatting_collection().to_vec();
     for item in &mut formatting {
         item.get_conditional_collection_mut().retain(|rule| {

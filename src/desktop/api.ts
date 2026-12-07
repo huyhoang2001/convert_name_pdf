@@ -14,6 +14,10 @@ const newWorkbook = async <T>(command: string, sheets: unknown, name: string): P
   const file = await save({ defaultPath: name, filters: workbookFilter });
   return file ? invoke<T>(command, { file, sheets }) : null;
 };
+const exportRegister = async (kind: string, sheets: unknown, language: 'EN' | 'VI', settings: Record<string, string>, name: string): Promise<string | null> => {
+  const file = await save({ defaultPath: name, filters: workbookFilter });
+  return file ? invoke<string>('export_register_workbook', { kind, file, sheets, language, settings }) : null;
+};
 
 export const desktopApi: Window['pdfApp'] & { getCalendarRebuildStatus: () => Promise<{ completed: number; total: number } | null>; cancelCalendarRebuild: () => Promise<void> } = {
   getCalendarData: () => invoke('get_calendar_data'),
@@ -65,19 +69,20 @@ export const desktopApi: Window['pdfApp'] & { getCalendarRebuildStatus: () => Pr
   resumeSecuredWorkbook: (file, sourceMap, revision) => invoke('resume_secured_workbook', { file, sourceMap, revision }),
   refreshSecuredWorkbook: file => invoke('refresh_secured_workbook', { file }),
   saveSecuredWorkbook: input => invoke('save_secured_workbook', { input }),
-  exportSecuredWorkbook: async (data, sheets) => { const file = await save({ defaultPath: 'giao-dich-bao-dam.xlsx', filters: workbookFilter }); return file ? invoke('export_secured_workbook', { file, data, sheets }) : null; },
+  exportSecuredWorkbook: (sheets, language, settings) => exportRegister('secured', sheets, language, settings, 'giao-dich-bao-dam.xlsx'),
   newSecuredWorkbook: sheets => newWorkbook('new_secured_workbook', sheets, 'giao-dich-bao-dam.xlsx'),
   parseTranslationRows: rows => invoke('parse_translation_rows', { rows }),
   importTranslationWorkbook: (folder?: string) => importWorkbook('import_translation_workbook', folder),
   refreshTranslationWorkbook: file => invoke('refresh_translation_workbook', { file }),
   saveTranslationWorkbook: input => invoke('save_translation_workbook', { input }),
-  exportTranslationWorkbook: async (data, sheets) => { const file = await save({ defaultPath: 'dich-thuat.xlsx', filters: workbookFilter }); return file ? invoke('export_translation_workbook', { file, data, sheets }) : null; },
+  exportTranslationWorkbook: (sheets, settings) => exportRegister('translation', sheets, 'VI', settings, 'dich-thuat.xlsx'),
   newTranslationWorkbook: sheets => newWorkbook('new_translation_workbook', sheets, 'dich-thuat.xlsx'),
   importSignatureWorkbook: (folder?: string) => importWorkbook('import_signature_workbook', folder),
   getSignatureRecords: () => invoke('get_signature_records'),
   saveSignatureRecords: sheets => invoke('save_signature_records', { sheets }),
   refreshSignatureWorkbook: file => invoke('refresh_signature_workbook', { file }),
   saveSignatureWorkbook: input => invoke('save_signature_workbook', { input }),
+  exportSignatureWorkbook: (sheets, language, settings) => exportRegister('signature', sheets, language, settings, 'so-chung-thuc-chu-ky.xlsx'),
   newSignatureWorkbook: sheets => newWorkbook('new_signature_workbook', sheets, 'so-chung-thuc-chu-ky.xlsx'),
   clearSignatureCache: () => invoke('clear_signature_cache'),
   importCopiesWorkbook: (folder?: string) => importWorkbook('import_copies_workbook', folder),

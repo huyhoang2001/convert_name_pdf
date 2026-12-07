@@ -317,6 +317,17 @@ fn export_translation_workbook(file: String, data: String, sheets: serde_json::V
     workbook::export_translation(&file, &data, &sheets)
 }
 #[tauri::command]
+async fn export_register_workbook(kind: String, file: String, sheets: serde_json::Value, language: String, settings: serde_json::Value, app: tauri::AppHandle) -> Result<String, String> {
+    run_workbook(app, move |_| {
+        match kind.as_str() {
+            "signature" | "translation" | "copies" | "secured" => {},
+            _ => return Err("Invalid register type.".into()),
+        }
+        let settings = storage::validate_workbook_export_settings(&kind, settings)?;
+        workbook::export_register(&file, &kind, &sheets, &settings, &language)
+    }).await
+}
+#[tauri::command]
 async fn new_translation_workbook(
     file: String,
     sheets: serde_json::Value,
@@ -981,6 +992,7 @@ pub fn run() {
             refresh_translation_workbook,
             save_translation_workbook,
             export_translation_workbook,
+            export_register_workbook,
             new_translation_workbook,
             import_secured_workbook,
             refresh_secured_workbook,

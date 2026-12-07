@@ -427,3 +427,5 @@
 
 .calendar-workspace{container-type:inline-size}
 .calendar-toolbar-primary{display:flex;flex:0 0 auto;align-items:center;gap:10px;min-width:0}.calendar-toolbar-primary h1{margin-right:0}.calendar-toolbar-controls>select{flex:0 1 auto;min-width:86px;height:40px;box-sizing:border-box}.calendar-toolbar-controls>input{flex:1 1 180px;min-width:145px;max-width:280px;height:40px;box-sizing:border-box;text-overflow:ellipsis}.calendar-toolbar-controls>.calendar-overdue-filter{flex:none;height:40px;white-space:nowrap}.calendar-toolbar-controls .calendar-notification-trigger{width:40px;height:40px;min-width:40px;box-sizing:border-box}.calendar-toolbar-controls>.calendar-notifications{flex:none}@container (max-width: 950px){.calendar-toolbar{height:auto;flex-wrap:wrap}.calendar-toolbar-primary{flex:0 0 100%}.calendar-toolbar-controls{flex:0 0 100%;margin-left:0;justify-content:flex-end}}
+
+.calendar-timeline-rows{min-width:1175px;min-height:0;flex:1;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain}
